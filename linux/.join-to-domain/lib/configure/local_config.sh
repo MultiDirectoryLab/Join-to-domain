@@ -349,6 +349,9 @@ install_nsswitch_config() {
 }
 
 install_static_configs() {
+  # Persist the point at which rollback may need to stop domain services and
+  # discard caches produced by this configuration. TLS/DNS preflight is earlier.
+  touch "${MD_BACKUP_DIR}/local-configuration-started"
   local sshd_bin
 
   log "Installing config files"

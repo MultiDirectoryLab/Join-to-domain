@@ -1,3 +1,54 @@
+log_md_certificate_diagnostics() {
+  local certificate="$1" source="${2:-received}" field value sync_status
+
+  log "[TLS_CERT] source=${source}; host=${API_HOST}; endpoint=${API_RESOLVED_IP:-${API_HOST}}:443"
+  for field in subject issuer serial startdate enddate fingerprint; do
+    value="$(LC_ALL=C openssl x509 -in "$certificate" -noout "-$field" -sha256 2>/dev/null)" || value=unavailable
+    case "$field" in
+      startdate) field=not_before ;;
+      enddate) field=not_after ;;
+      fingerprint) field=sha256 ;;
+    esac
+    log "[TLS_CERT] certificate_${field}=${value#*=}"
+  done
+  value="$(LC_ALL=C openssl x509 -in "$certificate" -noout -ext subjectAltName 2>/dev/null)" || value=unavailable
+  log "[TLS_CERT] certificate_san=${value//$'\n'/ }"
+  log "[TLS_CERT] client_time_utc=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  sync_status=unavailable
+  if have_cmd timedatectl; then
+    sync_status="$(LC_ALL=C timedatectl show -p NTPSynchronized -p NTP -p TimeUSec 2>/dev/null)" || sync_status=unavailable
+  fi
+  log "[TLS_CERT] time_sync_status=${sync_status//$'\n'/;}"
+}
+
+validate_md_server_certificate() {
+  local certificate="$1" not_before not_after now
+
+  if valid_ipv4_address "${API_HOST}"; then
+    openssl x509 -in "$certificate" -noout -checkip "${API_HOST}" >/dev/null 2>&1 \
+      || die "$(ui_text "MultiDirectory certificate is not valid for IP ${API_HOST}. Use a matching FQDN or reissue the server certificate with this IP SAN" "Сертификат MultiDirectory не подходит для IP ${API_HOST}. Используйте корректный FQDN или перевыпустите сертификат сервера с этим IP SAN")"
+  else
+    openssl x509 -in "$certificate" -noout -checkhost "${API_HOST}" >/dev/null 2>&1 \
+      || die "$(ui_text "MultiDirectory certificate is not valid for DNS name ${API_HOST}; check the server certificate SAN" "Сертификат MultiDirectory не подходит для DNS-имени ${API_HOST}; проверьте SAN сертификата сервера")"
+  fi
+
+  not_before="$(LC_ALL=C openssl x509 -in "$certificate" -noout -startdate)" \
+    && not_before="$(LC_ALL=C date -u -d "${not_before#*=}" +%s)" \
+    || die "Unable to read MultiDirectory certificate notBefore"
+  not_after="$(LC_ALL=C openssl x509 -in "$certificate" -noout -enddate)" \
+    && not_after="$(LC_ALL=C date -u -d "${not_after#*=}" +%s)" \
+    || die "Unable to read MultiDirectory certificate notAfter"
+  now="$(date -u +%s)"
+  if (( now < not_before )); then
+    log "[TLS_CERT] validity=not_yet_valid; client_epoch=${now}; not_before_epoch=${not_before}"
+    die "$(ui_text "MultiDirectory certificate is not yet valid. Check certificate dates and client/server time synchronization" "Сертификат MultiDirectory ещё не вступил в силу. Проверьте даты сертификата и синхронизацию времени клиента и сервера")"
+  elif (( now > not_after )); then
+    log "[TLS_CERT] validity=expired; client_epoch=${now}; not_after_epoch=${not_after}"
+    die "$(ui_text "MultiDirectory certificate has expired. Check certificate dates and time synchronization" "Срок действия сертификата MultiDirectory истёк. Проверьте даты сертификата и синхронизацию времени")"
+  fi
+  log "[TLS_CERT] identity=ok; validity=ok"
+}
+
 refresh_md_trust_store() {
   if is_altlinux; then
     have_cmd update-ca-trust || return 1
@@ -18,13 +69,17 @@ verify_md_server_tls() {
   tls_error="$(mktemp)"
   # The accepted certificate is the trust source for every API request.
   # Validate it first; a system-store diagnostic must never bypass this check.
-  if curl -sS "${API_CURL_RESOLVE[@]}" --cacert "$CURL_CA_BUNDLE" \
+  if LC_ALL=C curl -sS "${API_CURL_RESOLVE[@]}" --cacert "$CURL_CA_BUNDLE" \
       --connect-timeout "${API_CONNECT_TIMEOUT}" --max-time "${API_MAX_TIME}" \
       "https://${API_HOST}/" -o /dev/null 2>"$tls_error"; then
     log "TLS verification: host=${API_HOST}; endpoint=${API_RESOLVED_IP:-${API_HOST}}; trust=accepted_certificate; status=ok"
   else
     tls_rc=$?
     log "TLS verification: host=${API_HOST}; endpoint=${API_RESOLVED_IP:-${API_HOST}}; trust=accepted_certificate; curl_exit=${tls_rc}; detail=$(cat "$tls_error")"
+    if [[ "$tls_rc" -eq 60 ]] && LC_ALL=C grep -qi 'certificate is not yet valid' "$tls_error"; then
+      rm -f "$tls_error"
+      die "$(ui_text "MultiDirectory certificate is not yet valid. Check certificate dates and client/server time synchronization" "Сертификат MultiDirectory ещё не вступил в силу. Проверьте даты сертификата и синхронизацию времени клиента и сервера")"
+    fi
     rm -f "$tls_error"
     die "$(ui_text "TLS verification failed with the accepted MultiDirectory certificate (curl ${tls_rc})" "Проверка TLS по принятому сертификату MultiDirectory не пройдена (curl ${tls_rc})")"
   fi
@@ -52,30 +107,31 @@ verify_md_server_tls() {
 install_md_server_certificate() {
   local tmp_cert
   local tmp_trusted
+  local tls_error
   local fingerprint
   local trust_file
 
   need_cmd openssl
+  need_cmd timeout
   tmp_cert="$(mktemp)"
   tmp_trusted="$(mktemp)"
-  trap 'rm -f "${tmp_cert:-}" "${tmp_trusted:-}"; trap - RETURN' RETURN
+  tls_error="$(mktemp)"
+  trap 'rm -f "${tmp_cert:-}" "${tmp_trusted:-}" "${tls_error:-}"; trap - RETURN' RETURN
 
   log "Retrieving TLS certificate from ${API_HOST}:443"
-  if ! openssl s_client \
+  if ! timeout "${API_MAX_TIME}" openssl s_client \
       -connect "${API_RESOLVED_IP:-${API_HOST}}:443" \
       -servername "${API_HOST}" \
-      -showcerts </dev/null 2>/dev/null \
-      | openssl x509 -outform PEM >"${tmp_cert}"; then
+      -showcerts </dev/null 2>"$tls_error" \
+      | openssl x509 -outform PEM >"${tmp_cert}" 2>>"$tls_error"; then
+    log "[TLS_CERT] retrieval=failed; endpoint=${API_RESOLVED_IP:-${API_HOST}}:443; detail=$(cat "$tls_error")"
     die "Failed to retrieve TLS certificate from ${API_HOST}:443"
   fi
 
-  if valid_ipv4_address "${API_HOST}"; then
-    openssl x509 -in "${tmp_cert}" -noout -checkip "${API_HOST}" >/dev/null 2>&1 \
-      || die "Server certificate does not cover IP address ${API_HOST}"
-  else
-    openssl x509 -in "${tmp_cert}" -noout -checkhost "${API_HOST}" >/dev/null 2>&1 \
-      || die "Server certificate does not cover DNS name ${API_HOST}"
-  fi
+  # Inspect identity and validity before changing the trust store or accepting
+  # TOFU. A matching fingerprint never overrides hostname/date verification.
+  log_md_certificate_diagnostics "$tmp_cert"
+  validate_md_server_certificate "$tmp_cert"
 
   fingerprint="$(openssl x509 -in "${tmp_cert}" -noout -fingerprint -sha256 | sed 's/^.*=//')"
 
@@ -102,7 +158,7 @@ install_md_server_certificate() {
     CURL_CA_BUNDLE="$trust_file"
     export CURL_CA_BUNDLE
     if is_altlinux; then
-      refresh_md_trust_store >/dev/null || die "Failed to update ALT system trust store"
+      refresh_md_trust_store >> "$LOG_FILE" 2>&1 || die "Failed to update ALT system trust store"
     fi
     verify_md_server_tls
     log "Reusing installed MultiDirectory certificate: ${trust_file}"
@@ -111,6 +167,7 @@ install_md_server_certificate() {
 
   if [[ -f "$trust_file" ]]; then
     local installed_fingerprint choice
+    log_md_certificate_diagnostics "$trust_file" installed
     installed_fingerprint="$(openssl x509 -in "$trust_file" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')"
     warn "$(ui_text "The MultiDirectory server certificate has changed" "Сертификат сервера MultiDirectory изменился")"
     tty_echo "$(ui_text "Installed SHA-256: ${installed_fingerprint:-unknown}" "Установленный SHA-256: ${installed_fingerprint:-неизвестен}")"
@@ -138,12 +195,12 @@ install_md_server_certificate() {
     md_backup_once "$trust_file"
     install -m 0644 "$tmp_cert" "$trust_file"
     md_track "$trust_file"
-    refresh_md_trust_store >/dev/null || die "Failed to update ALT system trust store"
+    refresh_md_trust_store >> "$LOG_FILE" 2>&1 || die "Failed to update ALT system trust store"
   elif [[ -d /usr/local/share/ca-certificates ]] && have_cmd update-ca-certificates; then
     md_backup_once "${trust_file}"
     install -m 0644 "${tmp_cert}" "${trust_file}"
     md_track "${trust_file}"
-    update-ca-certificates >/dev/null
+    update-ca-certificates >> "$LOG_FILE" 2>&1
   elif have_cmd update-ca-trust; then
     # RHEL's shared trust store may ignore a legacy self-signed server
     # certificate that has no Basic Constraints extension.  Store it as an
@@ -159,7 +216,7 @@ install_md_server_certificate() {
       || die "Failed to mark the MultiDirectory certificate as trusted for TLS"
     install -m 0644 "${tmp_trusted}" "${trust_file}"
     md_track "${trust_file}"
-    update-ca-trust extract >/dev/null
+    update-ca-trust extract >> "$LOG_FILE" 2>&1
   else
     die "Unsupported system CA trust store"
   fi

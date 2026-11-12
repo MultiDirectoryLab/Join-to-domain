@@ -9,7 +9,8 @@ trap 'rm -rf -- "$TMP_ROOT"' EXIT
 . "$ROOT_DIR/linux/.join-to-domain/lib/configure/state.sh"
 # shellcheck source=/dev/null
 . "$ROOT_DIR/linux/.join-to-domain/lib/configure/service_info.sh"
-log() { :; }
+log() { printf '%s\n' "$*" >> "$TMP_ROOT/details"; }
+timeout() { shift; "$@"; }
 warn() { printf '%s\n' "$*" >> "$TMP_ROOT/warnings"; }
 sanitize_input() { printf '%s' "$1"; }
 ui_text() { printf '%s' "$1"; }
@@ -32,7 +33,8 @@ curl() {
   return "$CURL_RC"
 }
 dig() {
-  local ip="${1#@}" latency
+  local arg ip="" latency
+  for arg in "$@"; do [[ "$arg" != @* ]] || ip="${arg#@}"; done
   printf '%s\n' "$ip" >> "$TMP_ROOT/dns-calls"
   case "$ip" in
     10.0.0.1) return 9 ;;
@@ -42,12 +44,12 @@ dig() {
     10.0.0.5) latency=80 ;;
     *) return 9 ;;
   esac
-  printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\nmd.ru. 300 IN SOA dc.md.ru. root.md.ru. 1 2 3 4 5\n;; Query time: %s msec\n' "$latency"
+  printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa rd; QUERY: 1, ANSWER: 1\n;; ANSWER SECTION:\nmd.ru. 300 IN SOA dc.md.ru. root.md.ru. 1 2 3 4 5\n;; Query time: %s msec\n' "$latency"
 }
 load_service_info
 [[ "$DOMAIN" == md.ru && "$EDITION" == enterprise && "$WITH_SALT" == 1 ]]
 [[ "$MD_DNS_SERVER" == '10.0.0.3 10.0.0.4 10.0.0.2' ]]
-[[ "$(wc -l < "$TMP_ROOT/dns-calls")" == 5 ]]
+[[ "$(wc -l < "$TMP_ROOT/dns-calls")" == 10 ]]
 [[ "$JOIN_TO_DOMAIN_ENV_KEYS" == *' MD_DNS_SERVER '* ]]
 grep -q '/api/system/service_info' "$TMP_ROOT/curl-call"
 ! grep -Eq -- '(^| )(-k|--insecure)( |$)' "$TMP_ROOT/curl-call"

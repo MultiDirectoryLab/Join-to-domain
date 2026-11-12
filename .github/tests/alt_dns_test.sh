@@ -137,6 +137,7 @@ find_executable() { printf '/usr/sbin/resolvconf\n'; }
 systemctl() {
   printf '%s\n' "$*" >> "$TMP_ROOT/unit-calls"
   case "$1" in
+    show) printf 'LoadState=not-found\nActiveState=inactive\nUnitFileState=\n' ;;
     is-enabled) printf 'not-found\n'; return 1 ;;
     is-active) printf 'inactive\n'; return 3 ;;
     *) return 0 ;;

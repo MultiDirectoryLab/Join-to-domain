@@ -192,9 +192,9 @@ restore_backups() {
   if is_altlinux && declare -F refresh_md_trust_store >/dev/null; then
     refresh_md_trust_store || return 1
   elif have_cmd update-ca-certificates; then
-    update-ca-certificates >/dev/null 2>&1 || true
+    update-ca-certificates >> "$LOG_FILE" 2>&1 || return 1
   elif have_cmd update-ca-trust; then
-    update-ca-trust extract >/dev/null 2>&1 || true
+    update-ca-trust extract >> "$LOG_FILE" 2>&1 || return 1
   fi
 }
 
@@ -252,7 +252,7 @@ cleanup_domain_state() {
 
   find "${MD_STATE_DIR}" -mindepth 1 -maxdepth 1 -type d -name 'ktadd.*' -exec rm -rf -- {} + 2>/dev/null || true
 
-  if [[ -f "${MD_JOIN_ENV}" || -f "${MD_ROLLBACK_MARKER}" ]]; then
+  if [[ "${MD_PRESERVE_SSSD_CACHE:-0}" -ne 1 ]] && [[ -f "${MD_JOIN_ENV}" || -f "${MD_ROLLBACK_MARKER}" ]]; then
     rm -rf /var/lib/sss/db/* /var/lib/sss/mc/* 2>/dev/null || true
   fi
 
@@ -270,15 +270,43 @@ cleanup_domain_state() {
 }
 
 perform_local_rollback_cleanup() {
-  stop_domain_services || true
+  local early_failure=0
+  # New snapshots have an explicit mutation marker. Old backups retain their
+  # previous cleanup behavior so interrupted operations remain recoverable.
+  if [[ -f "${MD_BACKUP_DIR}/domain-services.state" && ! -f "${MD_BACKUP_DIR}/local-configuration-started" ]]; then
+    early_failure=1
+  fi
+  if [[ "$early_failure" -eq 0 ]]; then stop_domain_services || true; fi
   remove_managed_files || return 1
   restore_backups || {
     activity_stop
     warn "Local rollback failed; backup and recovery metadata were preserved"
     return 1
   }
-  cleanup_domain_state || return 1
+  MD_PRESERVE_SSSD_CACHE="$early_failure" cleanup_domain_state || return 1
+  validate_restored_system || return 1
   restart_after_leave || return 1
+  if [[ "$early_failure" -eq 0 ]]; then restore_domain_service_state || return 1; fi
+}
+
+restore_domain_service_state() {
+  local unit enabled active snapshot="${MD_BACKUP_DIR}/domain-services.state"
+  [[ -f "$snapshot" ]] || return 0
+  while IFS='|' read -r unit enabled active; do
+    case "$unit" in sssd.service|salt-minion.service) ;; *) return 1 ;; esac
+    case "$enabled" in
+      enabled) systemctl enable "$unit" >> "$LOG_FILE" 2>&1 || return 1 ;;
+      enabled-runtime) systemctl enable --runtime "$unit" >> "$LOG_FILE" 2>&1 || return 1 ;;
+      disabled) systemctl disable "$unit" >> "$LOG_FILE" 2>&1 || return 1 ;;
+      masked|masked-runtime|static|indirect|generated|transient|linked|linked-runtime|alias) ;;
+      *) return 1 ;;
+    esac
+    if [[ "$active" == active ]]; then
+      systemctl restart "$unit" >> "$LOG_FILE" 2>&1 || return 1
+    else
+      systemctl stop "$unit" >> "$LOG_FILE" 2>&1 || return 1
+    fi
+  done < "$snapshot"
 }
 
 recover_incomplete_join_state() {
@@ -342,6 +370,7 @@ perform_local_leave_cleanup() {
   cleanup_domain_state
 
   validate_restored_system || die "Restored PAM/NSS configuration validation failed"
+  restore_domain_service_state || die "Original service state could not be fully restored"
   printf 'RESTORED_AT=%q\n' "$(date --iso-8601=seconds)" >> "$MD_MANIFEST"
   rm -rf "$MD_STATE_DIR"
 

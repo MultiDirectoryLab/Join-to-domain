@@ -652,8 +652,28 @@ create_backup_set() {
     log "Saved authselect and NSS/PAM snapshot before configuration"
   fi
   chmod 600 "$MD_MANIFEST"
+  snapshot_domain_service_state || return 1
   write_state_pointer "$MD_PENDING_BACKUP" "$MD_BACKUP_DIR" || return 1
   log "${kind} backup created: ${MD_BACKUP_DIR}"
+}
+
+snapshot_domain_service_state() {
+  local unit state enabled active snapshot="${MD_BACKUP_DIR}/domain-services.state"
+  : > "$snapshot" || return 1
+  chmod 600 "$snapshot" || return 1
+  for unit in sssd.service salt-minion.service; do
+    if ! state="$(systemctl show "$unit" -p LoadState -p ActiveState -p UnitFileState --no-pager 2>/dev/null)"; then
+      # Offline test/chroot environments have no service manager. On a live
+      # host, inability to inspect it must stop backup before any changes.
+      [[ ! -d /run/systemd/system ]] || return 1
+      continue
+    fi
+    [[ "$state" != *'LoadState=not-found'* ]] || continue
+    enabled="$(printf '%s\n' "$state" | sed -n 's/^UnitFileState=//p')"
+    active="$(printf '%s\n' "$state" | sed -n 's/^ActiveState=//p')"
+    [[ -n "$enabled" && -n "$active" ]] || return 1
+    printf '%s|%s|%s\n' "$unit" "$enabled" "$active" >> "$snapshot" || return 1
+  done
 }
 
 create_join_backup() {

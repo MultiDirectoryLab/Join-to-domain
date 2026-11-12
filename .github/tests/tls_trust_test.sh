@@ -8,7 +8,7 @@ cat > "$TMP_ROOT/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "${CURL_CA_BUNDLE:-system}:$*" >> "$TEST_CALLS"
 if [[ -n "${CURL_CA_BUNDLE:-}" ]]; then rc="$PIN_RC"; else rc="$SYSTEM_RC"; fi
-[[ "$rc" == 0 ]] || printf 'mock TLS failure %s\n' "$rc" >&2
+[[ "$rc" == 0 ]] || printf '%s\n' "${MOCK_TLS_ERROR:-mock TLS failure $rc}" >&2
 exit "$rc"
 MOCK
 chmod +x "$TMP_ROOT/bin/curl"
@@ -52,4 +52,47 @@ CURL_CA_BUNDLE="$TMP_ROOT/missing.pem"
 : > "$TEST_CALLS"
 if (verify_md_server_tls) 2>/dev/null; then exit 1; fi
 [[ ! -s "$TEST_CALLS" ]]
+
+# Real X.509 identity checks: a DNS SAN containing the IP as text cannot
+# substitute for an iPAddress SAN. Dates are checked before TOFU/store writes.
+have_cmd() { command -v "$1" >/dev/null 2>&1; }
+valid_ipv4_address() { [[ "$1" == 192.0.2.10 ]]; }
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+  -subj /CN=md.example.test -addext subjectAltName=DNS:md.example.test,IP:192.0.2.10 \
+  -keyout "$TMP_ROOT/key.pem" -out "$TMP_ROOT/valid.pem" >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+  -subj /CN=192.0.2.10 -addext subjectAltName=DNS:192.0.2.10 \
+  -keyout "$TMP_ROOT/dns-key.pem" -out "$TMP_ROOT/dns-only.pem" >/dev/null 2>&1
+API_HOST=192.0.2.10
+API_RESOLVED_IP=192.0.2.10
+validate_md_server_certificate "$TMP_ROOT/valid.pem"
+if (validate_md_server_certificate "$TMP_ROOT/dns-only.pem") 2>"$TMP_ROOT/error"; then exit 1; fi
+grep -q 'reissue the server certificate with this IP SAN' "$TMP_ROOT/error"
+API_HOST=md.example.test
+validate_md_server_certificate "$TMP_ROOT/valid.pem"
+API_HOST=other.example.test
+if (validate_md_server_certificate "$TMP_ROOT/valid.pem") 2>"$TMP_ROOT/error"; then exit 1; fi
+grep -q 'not valid for DNS name' "$TMP_ROOT/error"
+API_HOST=md.example.test
+date() {
+  if [[ "$*" == '-u +%s' ]]; then printf '%s\n' "$TEST_NOW"; else command date "$@"; fi
+}
+TEST_NOW=0
+if (validate_md_server_certificate "$TMP_ROOT/valid.pem") 2>"$TMP_ROOT/error"; then exit 1; fi
+grep -q 'not yet valid.*time synchronization' "$TMP_ROOT/error"
+TEST_NOW=4102444800
+if (validate_md_server_certificate "$TMP_ROOT/valid.pem") 2>"$TMP_ROOT/error"; then exit 1; fi
+grep -q 'has expired' "$TMP_ROOT/error"
+unset -f date
+log_md_certificate_diagnostics "$TMP_ROOT/valid.pem"
+for field in subject issuer serial not_before not_after sha256 san; do
+  grep -q "certificate_${field}=" "$TMP_ROOT/log"
+done
+grep -q 'client_time_utc=' "$TMP_ROOT/log"
+grep -q 'time_sync_status=' "$TMP_ROOT/log"
+PIN_RC=60
+export MOCK_TLS_ERROR='SSL certificate problem: certificate is not yet valid'
+CURL_CA_BUNDLE="$TMP_ROOT/valid.pem"
+if (verify_md_server_tls) 2>"$TMP_ROOT/error"; then exit 1; fi
+grep -q 'not yet valid.*time synchronization' "$TMP_ROOT/error"
 printf 'TLS trust regression tests passed\n'
