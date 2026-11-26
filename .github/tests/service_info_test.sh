@@ -23,6 +23,12 @@ CURL_RC=0
 PAYLOAD='{"domain_ldap_name":"md.ru","md_edition":"Enterprise","md_dns_servers":["10.0.0.5","10.0.0.4","10.0.0.2","10.0.0.1","10.0.0.3","10.0.0.2"]}'
 curl() {
   local body=""
+  case "$*" in
+    *openapi.json*)
+      [[ -n "${MOCK_VERSION:-}" ]] || return 22
+      printf '{"info":{"title":"MultiDirectory","version":"%s"}}' "$MOCK_VERSION"
+      return 0 ;;
+  esac
   printf '%s\n' "$*" > "$TMP_ROOT/curl-call"
   while (( $# )); do
     case "$1" in -o) body="$2"; shift ;; esac
@@ -131,4 +137,32 @@ read_tty() { printf -v "$1" '%s' 3; }
 install_md_server_certificate() { touch "$TMP_ROOT/unexpected-certificate-install"; }
 if prepare_service_info; then exit 1; fi
 [[ ! -e "$TMP_ROOT/unexpected-certificate-install" ]]
+# Exercise the selector with a pinned controller and inspect actual service requests.
+pin_api_host() { return 0; }
+install_md_server_certificate() { :; }
+API_HOST=192.168.69.146
+while read -r MOCK_VERSION HTTP_CODE outcome request; do
+  [[ "$MOCK_VERSION" != unknown ]] || MOCK_VERSION=""
+  rm -f "$TMP_ROOT/curl-call"
+  DOMAIN=""
+  EDITION=enterprise
+  WITH_SALT=""
+  actual=failure
+  if prepare_service_info; then
+    actual=service
+    if [[ -z "$DOMAIN" ]]; then actual=legacy; fi
+    [[ "$EDITION" == enterprise && "$WITH_SALT" == 1 ]]
+  fi
+  [[ "$actual" == "$outcome" ]] || { echo "version=$MOCK_VERSION http=$HTTP_CODE expected=$outcome actual=$actual" >&2; exit 1; }
+  if [[ "$request" == yes ]]; then [[ -f "$TMP_ROOT/curl-call" ]]; else [[ ! -f "$TMP_ROOT/curl-call" ]]; fi
+done <<'CASES'
+3.3.0 503 legacy no
+3.3.1 200 service yes
+3.10.0 200 service yes
+3.3.1 404 failure yes
+unknown 404 legacy yes
+unknown 200 service yes
+unknown 403 failure yes
+unknown 503 failure yes
+CASES
 printf 'Service info regression tests passed\n'

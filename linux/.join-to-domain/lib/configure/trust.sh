@@ -148,7 +148,7 @@ install_md_server_certificate() {
 
   if [[ -f "$trust_file" ]] && \
       [[ "$(openssl x509 -in "$trust_file" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')" == "$fingerprint" ]]; then
-    if is_altlinux && grep -q '^-----BEGIN TRUSTED CERTIFICATE-----' "$trust_file"; then
+    if [[ "${MD_SWITCH_PROBE:-0}" != 1 ]] && is_altlinux && grep -q '^-----BEGIN TRUSTED CERTIFICATE-----' "$trust_file"; then
       # Migrate an anchor installed by an earlier generic RPM implementation.
       # The fingerprint is unchanged; this is a format repair, not a new TOFU.
       md_backup_once "$trust_file"
@@ -157,7 +157,7 @@ install_md_server_certificate() {
     fi
     CURL_CA_BUNDLE="$trust_file"
     export CURL_CA_BUNDLE
-    if is_altlinux; then
+    if [[ "${MD_SWITCH_PROBE:-0}" != 1 ]] && is_altlinux; then
       refresh_md_trust_store >> "$LOG_FILE" 2>&1 || die "Failed to update ALT system trust store"
     fi
     verify_md_server_tls
@@ -178,14 +178,14 @@ install_md_server_certificate() {
 
   warn "$(ui_text "Trusting certificate received on first connection (TOFU), SHA-256: ${fingerprint}" "Устанавливается доверие сертификату, полученному при первом подключении (TOFU), SHA-256: ${fingerprint}")"
 
-  if [[ -z "${MD_BACKUP_DIR:-}" || ! -f "${MD_MANIFEST:-}" ]]; then
+  if [[ "${MD_SWITCH_PROBE:-0}" == 1 || -z "${MD_BACKUP_DIR:-}" || ! -f "${MD_MANIFEST:-}" ]]; then
     MD_EPHEMERAL_CA_BUNDLE="$(mktemp "${TMPDIR:-/tmp}/md-rejoin-ca.XXXXXX.pem")"
     install -m 0600 "$tmp_cert" "$MD_EPHEMERAL_CA_BUNDLE"
     CURL_CA_BUNDLE="$MD_EPHEMERAL_CA_BUNDLE"
     export CURL_CA_BUNDLE MD_EPHEMERAL_CA_BUNDLE
     trap 'rm -f "${MD_EPHEMERAL_CA_BUNDLE:-}"' EXIT
     verify_md_server_tls
-    warn "Existing join state has no usable pre-join backup; the certificate is trusted only for this non-destructive check"
+    log "Using temporary certificate trust for controller verification"
     return 0
   fi
 

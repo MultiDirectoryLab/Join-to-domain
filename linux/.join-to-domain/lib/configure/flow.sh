@@ -1,3 +1,21 @@
+verify_domain_switch_target() {
+  local MD_SWITCH_PROBE=1
+  local SAVED_API_HOST="" SAVED_EDITION="" SAVED_DOMAIN="" SAVED_DNS_SERVERS=""
+  local detected_domain
+  DOMAIN=""
+  prepare_service_info || return 1
+  read_tty LOGIN "$(ui_text 'New domain administrator login:' 'Логин администратора нового домена:')" || return 1
+  read_secret_tty PASSWORD "$(ui_text 'New domain administrator password:' 'Пароль администратора нового домена:')" || return 1
+  [[ -n "$LOGIN" && -n "$PASSWORD" ]] || return 1
+  access_token="$(api_auth_cookie "$LOGIN" "$PASSWORD")" || return 1
+  [[ -n "$access_token" ]] || return 1
+  detected_domain="$(api_rootdse_domain "$access_token")" || return 1
+  valid_join_domain "$detected_domain" || return 1
+  [[ -z "${DOMAIN:-}" || "${detected_domain,,}" == "${DOMAIN,,}" ]] || return 1
+  DOMAIN="${detected_domain,,}"
+  log "Verified domain switch target: ${API_HOST} (${detected_domain})"
+}
+
 switch_from_existing_domain() {
   local current_domain current_short_hostname reason
 
@@ -34,6 +52,7 @@ switch_from_existing_domain() {
 }
 
 join_domain() {
+  local switch_verified=0 switch_certificate=""
   preflight
   user_info "$(ui_text "Starting domain join" "Начинается присоединение к домену")"
 
@@ -44,6 +63,9 @@ join_domain() {
   detect_domain_state
   if [[ "$DETECTED_DOMAIN_STATE" != "not_joined" ]]; then
     if [[ "$DETECTED_DOMAIN_STATE" == "managed_join" ]]; then
+      verify_domain_switch_target || die "$(ui_text 'New controller verification failed; existing membership retained' 'Проверка нового контроллера не пройдена; текущее членство сохранено')"
+      switch_certificate="$(openssl x509 -in "$CURL_CA_BUNDLE" -noout -fingerprint -sha256)" || die "Cannot identify verified controller certificate"
+      switch_verified=1
       switch_from_existing_domain || return $?
     else
       warn "$(ui_text "Partial domain configuration already exists" "Обнаружена частичная доменная конфигурация")"
@@ -68,12 +90,17 @@ join_domain() {
   trap on_join_error ERR
   trap on_join_signal INT TERM
 
-  prepare_service_info || die "$(ui_text "Failed to obtain domain settings from MultiDirectory" "Не удалось получить параметры домена от MultiDirectory")"
+  if (( switch_verified )); then
+    install_md_server_certificate || die "Failed to install verified controller certificate"
+    [[ "$(openssl x509 -in "$CURL_CA_BUNDLE" -noout -fingerprint -sha256)" == "$switch_certificate" ]] || die "Verified controller certificate changed during domain switch"
+  else
+    prepare_service_info || die "$(ui_text "Failed to obtain domain settings from MultiDirectory" "Не удалось получить параметры домена от MultiDirectory")"
+  fi
   validate_files_structure
   require_salt_minion_ready
   prompt_configure_dns
 
-  while true; do
+  while (( ! switch_verified )); do
     read_tty LOGIN "$(ui_text "Enter administrator login, for example admin:" "Введите логин администратора, например admin:")"
     read_secret_tty PASSWORD "$(ui_text "Enter administrator password:" "Введите пароль администратора:")"
     if [[ -z "${LOGIN}" || -z "${PASSWORD}" ]]; then

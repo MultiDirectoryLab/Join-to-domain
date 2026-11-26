@@ -113,6 +113,11 @@ load_service_info() {
   log "[SERVICE_INFO] http_status=${http_code:-000} curl_exit=${curl_rc}"
   while IFS= read -r line; do log "[SERVICE_INFO] transport_detail=${line}"; done < "$errors"
   rm -f "$errors"
+  if (( curl_rc == 0 )) && [[ "$http_code" == 404 ]]; then
+    rm -f "$body"
+    log '[SERVICE_INFO] result=not_found'
+    return 44
+  fi
   if (( curl_rc != 0 )) || [[ "$http_code" != 200 ]]; then
     rm -f "$body"
     log '[SERVICE_INFO] result=failed reason=http_request'
@@ -181,6 +186,10 @@ select_service_api_host() {
       break
     fi
     warn "$(ui_text "Cannot resolve ${candidate}" "Не удалось разрешить ${candidate}")"
+    if [[ "${MD_SWITCH_PROBE:-0}" == 1 ]]; then
+      read_tty candidate "$(ui_text 'Enter the new controller IPv4 address:' 'Введите IPv4-адрес нового контроллера:')" || return 1
+      continue
+    fi
     tty_echo "1. $(ui_text 'Enter another address or server IP' 'Ввести другой адрес или IP сервера')"
     tty_echo "2. $(ui_text 'Configure DNS servers' 'Настроить DNS-серверы')"
     tty_echo "3. $(ui_text 'Cancel' 'Отмена')"
@@ -196,8 +205,55 @@ select_service_api_host() {
   done
 }
 
+discover_service_version() {
+  curl -fsS "${API_CURL_RESOLVE[@]}" --connect-timeout "${API_CONNECT_TIMEOUT}" \
+    --max-time "${API_MAX_TIME}" "https://${API_HOST}/api/openapi.json" 2>/dev/null |
+    jq -er 'select(.info.title == "MultiDirectory") | .info.version | strings' 2>/dev/null
+}
+
+load_legacy_domain_settings() {
+  local edition="${EDITION:-}" choice
+  if [[ -z "$edition" ]] && env_has_key WITH_SALT; then
+    case "${WITH_SALT:-}" in
+      0) edition=community ;;
+      1) edition=enterprise ;;
+    esac
+  fi
+  if [[ -z "$edition" && -r "${INSTALL_ENV:-}" ]]; then
+    edition="$(sed -n 's/^EDITION=//p' "$INSTALL_ENV" | tail -1)"
+  fi
+  while [[ "$edition" != enterprise && "$edition" != community ]]; do
+    read_tty choice "$(ui_text 'Select edition: 1 Enterprise, 2 Community [1]:' 'Выберите редакцию: 1 Enterprise, 2 Community [1]:')" || return 1
+    case "${choice:-1}" in
+      1) edition=enterprise ;;
+      2) edition=community ;;
+    esac
+  done
+  EDITION="$edition"
+  WITH_SALT=0
+  [[ "$edition" != enterprise ]] || WITH_SALT=1
+  log "Using legacy domain discovery; edition=${EDITION}"
+}
+
 prepare_service_info() {
+  local version status known=0
   select_service_api_host || return 1
   install_md_server_certificate || return 1
-  load_service_info
+  version="$(discover_service_version)" || version=""
+  if [[ "$version" =~ ^v?([0-9]{1,8})\.([0-9]{1,8})\.([0-9]{1,8})(e-[0-9]+|-f)?$ ]]; then
+    known=1
+    local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) patch=$((10#${BASH_REMATCH[3]}))
+    log "MultiDirectory server version: $version"
+    if (( major < 3 || (major == 3 && (minor < 3 || (minor == 3 && patch < 1))) )); then
+      load_legacy_domain_settings
+      return $?
+    fi
+  fi
+  load_service_info && return 0
+  status=$?
+  if (( status == 44 && known == 0 )); then
+    load_legacy_domain_settings
+    return $?
+  fi
+  return 1
 }
