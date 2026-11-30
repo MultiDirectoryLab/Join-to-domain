@@ -12,6 +12,10 @@ verify_domain_switch_target() {
   detected_domain="$(api_rootdse_domain "$access_token")" || return 1
   valid_join_domain "$detected_domain" || return 1
   [[ -z "${DOMAIN:-}" || "${detected_domain,,}" == "${DOMAIN,,}" ]] || return 1
+  if [[ "${SERVICE_INFO_LEGACY:-0}" == 1 ]] && ! check_domain_srv "${detected_domain,,}"; then
+    domain_dns_error
+    return 1
+  fi
   DOMAIN="${detected_domain,,}"
   log "Verified domain switch target: ${API_HOST} (${detected_domain})"
 }

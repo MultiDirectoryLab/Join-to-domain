@@ -18,6 +18,7 @@ restore_networkmanager_dns_state() { :; }
 restore_sssd_socket_state() { :; }
 refresh_md_trust_store() { :; }
 detect_default_iface() { printf '%s\n' "${TEST_IFACE:-ens33}"; }
+dns_route_iface() { detect_default_iface; }
 configure_dns_networkmanager() { printf 'unexpected NetworkManager call\n' >&2; return 99; }
 configure_dns_static_resolv_conf() { printf 'unexpected static resolver call\n' >&2; return 99; }
 configure_dns_systemd_resolved() { printf 'unexpected resolved call\n' >&2; return 99; }
@@ -184,7 +185,8 @@ restore_alt_hostname_state
 ! grep -q 'search md.loc' "$TMP_ROOT/runtime/NetworkManager"
 [[ "$(stat -c '%a' "$MD_BACKUP_DIR/alt-hostname.env")" == 600 ]]
 
-# Existing generic backend order remains unchanged on every other OS.
+# The active NetworkManager profile is used on other distributions.
+networkmanager_dns_uuid() { printf '%s\n' connection-uuid; }
 configure_dns_networkmanager() { printf 'nm\n' >> "$TMP_ROOT/generic"; return 0; }
 for OS_ID in astra debian ubuntu alteros redos rhel; do
   md_set_resolv_first '192.168.69.222'

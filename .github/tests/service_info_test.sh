@@ -14,6 +14,7 @@ timeout() { shift; "$@"; }
 warn() { printf '%s\n' "$*" >> "$TMP_ROOT/warnings"; }
 sanitize_input() { printf '%s' "$1"; }
 ui_text() { printf '%s' "$1"; }
+tty_echo() { printf '%b\n' "$*" >> "$TMP_ROOT/tty"; }
 API_HOST=192.168.69.146
 API_CONNECT_TIMEOUT=2
 API_MAX_TIME=5
@@ -46,6 +47,19 @@ dig() {
       *.) zone="$arg" ;;
     esac
   done
+  case "$zone" in
+    _ldap._tcp.*|_kerberos._tcp.*)
+      printf '%s %s\n' "$ip" "$zone" >> "$TMP_ROOT/srv-calls"
+      [[ "$zone" != _ldap.* || "${MISSING_LDAP:-0}" == 0 ]] || return 0
+      [[ "$zone" != _kerberos.* || "${MISSING_KERBEROS:-0}" == 0 ]] || return 0
+      if [[ "$ip" == "${BROKEN_SRV_SERVER:-}" && "$zone" == _kerberos.* ]]; then
+        printf '%s 300 IN SRV 0 0 0 .\n' "$zone"
+        return 0
+      fi
+      printf '%s 300 IN SRV 0 0 389 dc.%s\n' "$zone" "${MOCK_ZONE:-md.ru}."
+      return 0
+      ;;
+  esac
   printf '%s\n' "$ip" >> "$TMP_ROOT/dns-calls"
   case "$ip" in
     10.0.0.1) return 9 ;;
@@ -66,6 +80,24 @@ load_service_info
 [[ "$DOMAIN" == md.ru && "$EDITION" == enterprise && "$WITH_SALT" == 1 ]]
 [[ "$MD_DNS_SERVER" == '10.0.0.3 10.0.0.4 10.0.0.2' ]]
 [[ "$(wc -l < "$TMP_ROOT/dns-calls")" == 10 ]]
+grep -Fxq '10.0.0.3 _ldap._tcp.md.ru.' "$TMP_ROOT/srv-calls"
+grep -Fxq '10.0.0.3 _kerberos._tcp.md.ru.' "$TMP_ROOT/srv-calls"
+(
+  MISSING_KERBEROS=1
+  if load_service_info; then exit 1; fi
+  grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
+)
+(
+  MISSING_LDAP=1
+  : > "$TMP_ROOT/srv-calls"
+  if load_service_info; then exit 1; fi
+  grep -Fxq '10.0.0.3 _kerberos._tcp.md.ru.' "$TMP_ROOT/srv-calls"
+)
+(
+  BROKEN_SRV_SERVER=10.0.0.3
+  load_service_info
+  [[ "$MD_DNS_SERVER" == '10.0.0.4 10.0.0.2' ]]
+)
 [[ "$JOIN_TO_DOMAIN_ENV_KEYS" == *' MD_DNS_SERVER '* ]]
 grep -q '/api/system/service_info' "$TMP_ROOT/curl-call"
 ! grep -Eq -- '(^| )(-k|--insecure)( |$)' "$TMP_ROOT/curl-call"
@@ -114,12 +146,13 @@ pin_api_host() {
   [[ "$1" == 192.168.69.146 ]]
 }
 install_md_server_certificate() { :; }
-tty_echo() { :; }
 read_tty() {
   if [[ "$1" == choice ]]; then printf -v "$1" '%s' 1; else printf -v "$1" '%s' 192.168.69.146; fi
 }
 API_HOST=does-not-resolve.example
+: > "$TMP_ROOT/tty"
 prepare_service_info
+grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
 [[ "$API_HOST" == 192.168.69.146 && "$DOMAIN" == md.ru ]]
 [[ "$(paste -sd, "$TMP_ROOT/pin-calls")" == does-not-resolve.example,192.168.69.146 ]]
 # Saved host is also only a bootstrap hint: an obsolete DNS record can be
@@ -136,14 +169,51 @@ API_HOST=192.168.69.146
 read_tty() { printf 'Unexpected prompt for an explicit IP\n' >&2; return 1; }
 prepare_service_info
 [[ "$(cat "$TMP_ROOT/pin-calls")" == 192.168.69.146 ]]
+# A resolvable domain name uses the same canonical SRV queries as an IPv4 bootstrap.
+(
+  API_HOST=md.ru
+  pin_api_host() { [[ "$1" == md.ru ]]; }
+  : > "$TMP_ROOT/srv-calls"
+  prepare_service_info
+  grep -Fxq '10.0.0.2 _ldap._tcp.md.ru.' "$TMP_ROOT/srv-calls"
+  grep -Fxq '10.0.0.2 _kerberos._tcp.md.ru.' "$TMP_ROOT/srv-calls"
+)
 # Recovery by manually configuring DNS keeps the requested host and does
 # not silently apply previously discovered server overrides.
+(
+  YELLOW= NC=
+  attempt=0
+  env_has_key() { return 1; }
+  validate_utf8_input() { return 0; }
+  read_tty() {
+    if [[ "$1" == choice ]]; then
+      printf -v "$1" '%s' 1
+    else
+      attempt=$((attempt + 1))
+      case "$attempt" in
+        1) printf -v "$1" '%s' '10.0.0.1,10.0.0.2' ;;
+        2) printf -v "$1" '%s' 10.0.0.2 ;;
+        *) return 1 ;;
+      esac
+    fi
+  }
+  check_domain_srv() {
+    printf 'srv %s %s\n' "$1" "${2:-system}" >> "$TMP_ROOT/manual-dns"
+    [[ "${2:-}" == 10.0.0.2 ]]
+  }
+  md_set_resolv_first() { printf 'apply %s\n' "$1" >> "$TMP_ROOT/manual-dns"; }
+  : > "$TMP_ROOT/tty"
+  prompt_configure_dns MD.RU
+  [[ "$(cat "$TMP_ROOT/manual-dns")" == $'srv md.ru system\nsrv md.ru 10.0.0.1\nsrv md.ru 10.0.0.2\nsrv md.ru 10.0.0.2\napply 10.0.0.2' ]]
+  grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
+)
 API_HOST=unresolved.example
 DNS_FIXED=0
 JOIN_TO_DOMAIN_ENV_KEYS=' EDITION MD_DNS_SERVER '
 pin_api_host() { [[ "$DNS_FIXED" == 1 && "$1" == unresolved.example ]]; }
 read_tty() { printf -v "$1" '%s' 2; }
 prompt_configure_dns() {
+  [[ "$1" == unresolved.example ]]
   [[ "$JOIN_TO_DOMAIN_ENV_KEYS" != *MD_DNS_SERVER* ]]
   DNS_FIXED=1
 }

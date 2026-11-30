@@ -146,7 +146,28 @@ remove_managed_files() {
 }
 
 restore_backups() {
-  local managed_path failed=0
+  local managed_path managed_files failed=0 reapply_netplan=0 reload_networkd=0
+  managed_files="$(sed -n 's/^FILE_.*_PATH=//p' "$MD_MANIFEST")" || return 1
+
+  while IFS= read -r managed_path; do
+    if ! grep -Fxq "$managed_path" <<< "$managed_files"; then
+      # Rejoin can introduce this managed drop-in after the initial backup.
+      [[ "${MD_RESTORE_OPERATION_ONLY:-0}" -ne 1 ]] || continue
+      [[ -f "$managed_path" && ! -L "$managed_path" ]] || continue
+      grep -Fxq '# Managed by MULTIDIRECTORY DNS' "$managed_path" || continue
+      rm -f -- "$managed_path" || return 1
+    fi
+    case "$managed_path" in
+      *.yaml) reapply_netplan=1 ;;
+      *.conf) reload_networkd=1 ;;
+    esac
+  done < <(
+    {
+      printf '%s\n' "${MD_NETPLAN_DIR:-/etc/netplan}/00-multidirectory-dns.yaml" \
+        /etc/systemd/network/*.network.d/00-multidirectory-dns.conf
+      sed -n 's#^FILE_.*_PATH=\(/etc/systemd/network/[^/]*\.network\.d/00-multidirectory-dns\.conf\)$#\1#p' "$MD_MANIFEST"
+    } | awk '!seen[$0]++'
+  )
 
   if [[ -d "${MD_BACKUP_DIR}/alt-dns" ]]; then
     remove_alt_dns_runtime_sources || return 1
@@ -161,6 +182,8 @@ restore_backups() {
     restore_one "$managed_path" || failed=1
   done < <(grep '^FILE_.*_PATH=' "$MD_MANIFEST")
   [[ "$failed" -eq 0 ]] || return 1
+  if (( reapply_netplan )); then netplan apply || return 1; fi
+  if (( reload_networkd )); then networkctl reload || return 1; fi
   if [[ -f "${MD_BACKUP_DIR}/alt-hostname.env" || -d "${MD_BACKUP_DIR}/alt-dns" ]]; then
     # NetworkManager caches its hostname separately from /etc/hostname and
     # derives the runtime DNS search suffix from that global value.
@@ -181,11 +204,10 @@ restore_backups() {
 
   if [[ "${MD_RESTORE_OPERATION_ONLY:-0}" -eq 1 ]]; then
     if [[ -n "${MD_OPERATION_NM_DNS_STATE:-}" ]]; then
-      restore_networkmanager_dns_state "$MD_OPERATION_NM_DNS_STATE" \
-        || warn "NetworkManager DNS state was not fully restored"
+      restore_networkmanager_dns_state "$MD_OPERATION_NM_DNS_STATE" || return 1
     fi
   else
-    restore_networkmanager_dns_state "$MD_NM_DNS_STATE" || warn "NetworkManager DNS state was not fully restored"
+    restore_networkmanager_dns_state "$MD_NM_DNS_STATE" || return 1
     restore_sssd_socket_state || warn "SSSD socket state was not fully restored"
   fi
 

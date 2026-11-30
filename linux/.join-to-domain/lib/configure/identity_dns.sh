@@ -189,11 +189,29 @@ detect_default_iface() {
   ip route show default 2>/dev/null | awk '{print $5; exit}'
 }
 
+dns_route_iface() {
+  local iface
+  iface="$(ip -4 route get "$1" 2>/dev/null |
+    awk '{for (i=1; i<NF; i++) if ($i=="dev") {print $(i+1); exit}}')" || :
+  printf '%s\n' "${iface:-$(detect_default_iface)}"
+}
+
+ordered_dns_servers() {
+  printf '%s\n' "$@" | tr ',' ' ' |
+    awk '{for (i=1; i<=NF; i++) if (!seen[$i]++) {printf "%s%s", sep, $i; sep=" "}} END {print ""}'
+}
+
+networkmanager_dns_uuid() {
+  have_cmd nmcli || return 1
+  LC_ALL=C nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null |
+    awk -F: -v dev="$1" '$2 == dev {print $1; exit}'
+}
+
 configure_dns_systemd_resolved() {
   local ns="$1"
   local resolved_dir="/etc/systemd/resolved.conf.d"
   local resolved_file="${resolved_dir}/MultiDirectory.conf"
-  local resolv_target
+  local resolv_target existing
 
   have_cmd systemctl || return 1
   systemctl list-unit-files systemd-resolved.service >/dev/null 2>&1 || return 1
@@ -212,19 +230,22 @@ configure_dns_systemd_resolved() {
       ;;
   esac
 
-  mkdir -p "$resolved_dir"
-  md_backup_once "$resolved_file"
+  existing="$(LC_ALL=C resolvectl dns)" || return 1
+  existing="$(sed -n 's/^Global:[[:space:]]*//p' <<< "$existing")"
+  ns="$(ordered_dns_servers "$ns" "$existing")"
+  mkdir -p "$resolved_dir" || return 1
+  md_backup_once "$resolved_file" || return 1
 
   cat > "$resolved_file" <<EOF
 [Resolve]
+DNS=
 DNS=${ns}
 EOF
 
   chmod 0644 "$resolved_file"
   md_track "$resolved_file"
 
-  systemctl enable systemd-resolved.service >/dev/null 2>&1 || true
-  systemctl restart systemd-resolved.service || true
+  systemctl restart systemd-resolved.service || return 1
 
   log "resolv.conf is managed by systemd-resolved via ${resolv_target}"
   log "Persistent DNS configured via systemd-resolved: ${ns}"
@@ -232,27 +253,19 @@ EOF
 }
 
 configure_dns_networkmanager() {
-  local ns="$1"
-  local nm_dns="$1"
-  local iface conn_uuid previous_dns previous_ignore_auto_dns
+  local nm_dns="$1" iface="$2" conn_uuid="$3"
+  local previous_dns previous_ignore_auto_dns
   local previous_dns_priority previous_ipv6_ignore_auto_dns
-  local applied_dns applied_ignore_auto_dns state_file
-
-  have_cmd nmcli || return 1
-  LC_ALL=C nmcli -t -f RUNNING general 2>/dev/null | grep -qx 'running' || return 1
-
-  iface="$(detect_default_iface)"
-  [[ -n "$iface" ]] || return 1
-
-  conn_uuid="$(
-    LC_ALL=C nmcli -t -f UUID,DEVICE connection show --active 2>/dev/null \
-      | awk -F: -v dev="$iface" '$2 == dev {print $1; exit}'
-  )"
-  [[ -n "$conn_uuid" ]] || return 1
+  local applied_dns state_file
+  previous_dns="$(LC_ALL=C nmcli -g ipv4.dns connection show uuid "$conn_uuid")" || return 1
 
   state_file="${MD_OPERATION_NM_DNS_STATE:-$MD_NM_DNS_STATE}"
+  if [[ -f "$MD_NM_DNS_STATE" ]] &&
+    ! grep -Fxq "$(write_join_state_var CONNECTION_UUID "$conn_uuid")" "$MD_NM_DNS_STATE"; then
+    warn "The original DNS snapshot belongs to another NetworkManager connection"
+    return 1
+  fi
   if [[ ! -f "$state_file" ]]; then
-    previous_dns="$(LC_ALL=C nmcli -g ipv4.dns connection show uuid "$conn_uuid" 2>/dev/null | paste -sd, -)"
     previous_ignore_auto_dns="$(LC_ALL=C nmcli -g ipv4.ignore-auto-dns connection show uuid "$conn_uuid" 2>/dev/null | head -n1)"
     previous_dns_priority="$(LC_ALL=C nmcli -g ipv4.dns-priority connection show uuid "$conn_uuid" 2>/dev/null | head -n1)"
     previous_ipv6_ignore_auto_dns="$(LC_ALL=C nmcli -g ipv6.ignore-auto-dns connection show uuid "$conn_uuid" 2>/dev/null | head -n1)"
@@ -263,25 +276,17 @@ configure_dns_networkmanager() {
       write_join_state_var IPV4_IGNORE_AUTO_DNS "${previous_ignore_auto_dns:-no}"
       write_join_state_var IPV4_DNS_PRIORITY "${previous_dns_priority:-0}"
       write_join_state_var IPV6_IGNORE_AUTO_DNS "${previous_ipv6_ignore_auto_dns:-no}"
-    } > "$state_file"
-    chmod 600 "$state_file"
+    } > "$state_file" || return 1
+    chmod 600 "$state_file" || return 1
+    if [[ "$state_file" != "$MD_NM_DNS_STATE" && ! -f "$MD_NM_DNS_STATE" ]]; then
+      cp -p -- "$state_file" "$MD_NM_DNS_STATE" || return 1
+    fi
     log "Saved NetworkManager DNS state for connection ${conn_uuid}"
   fi
 
-  LC_ALL=C nmcli connection modify uuid "$conn_uuid" \
-    ipv4.dns "$nm_dns" \
-    ipv4.ignore-auto-dns yes \
-    ipv4.dns-priority -50 \
-    ipv6.ignore-auto-dns yes \
-    || return 1
-
-  LC_ALL=C nmcli connection up uuid "$conn_uuid" >/dev/null 2>&1 || return 1
-
-  applied_ignore_auto_dns="$(LC_ALL=C nmcli -g ipv4.ignore-auto-dns connection show uuid "$conn_uuid" 2>/dev/null | head -n1)"
-  [[ "$applied_ignore_auto_dns" == "yes" ]] || {
-    warn "NetworkManager did not apply ipv4.ignore-auto-dns=yes for connection ${conn_uuid}"
-    return 1
-  }
+  nm_dns="$(ordered_dns_servers "$nm_dns" "$previous_dns")"
+  LC_ALL=C nmcli connection modify uuid "$conn_uuid" ipv4.dns "$nm_dns" || return 1
+  LC_ALL=C nmcli device reapply "$iface" >/dev/null 2>&1 || return 1
 
   applied_dns="$(LC_ALL=C nmcli -g IP4.DNS device show "$iface" 2>/dev/null | paste -sd' ' -)"
   log "Active NetworkManager DNS on ${iface}: ${applied_dns:-not reported}"
@@ -293,7 +298,7 @@ configure_dns_networkmanager() {
   fi
 
   log "NetworkManager DNS value: ${nm_dns}"
-  log "Persistent DNS configured via NetworkManager connection UUID ${conn_uuid}: ${ns}"
+  log "Persistent DNS configured via NetworkManager connection UUID ${conn_uuid}: ${nm_dns}"
   return 0
 }
 
@@ -330,7 +335,10 @@ restore_networkmanager_dns_state() {
       return 1
     }
 
-  LC_ALL=C nmcli connection up uuid "$CONNECTION_UUID" >/dev/null 2>&1 || true
+  LC_ALL=C nmcli connection up uuid "$CONNECTION_UUID" >/dev/null 2>&1 || {
+    warn "Failed to activate the restored NetworkManager connection ${CONNECTION_UUID}"
+    return 1
+  }
   rm -f "$state_file"
   log "Restored NetworkManager DNS state for connection ${CONNECTION_UUID}"
   info "$(ui_text "Original NetworkManager DNS settings were restored" "Исходные настройки DNS NetworkManager восстановлены")"
@@ -447,7 +455,7 @@ configure_dns_alt_etcnet() {
   local ns="$1" iface file source snapshot tmp existing=0 runtime input
 
   have_cmd resolvconf || { warn "ALT etcnet DNS requires resolvconf"; return 1; }
-  iface="$(detect_default_iface)"
+  iface="${2:-$(detect_default_iface)}"
   [[ "$iface" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.:-]*$ ]] || {
     warn "Cannot determine a safe active interface for ALT etcnet DNS"
     return 1
@@ -607,28 +615,127 @@ restore_alt_dns_runtime_sources() {
   log "Original ALT etcnet DNS and runtime sources restored"
 }
 
-md_set_resolv_first() {
-  local ns="$1"
+configure_dns_netplan() {
+  local ns="$1" id="$2" kind key config file tmp effective
+  [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+  for kind in ethernets wifis bonds bridges vlans tunnels vrfs dummy-devices; do
+    config="$(netplan get "${kind}.${id}" 2>/dev/null)" || continue
+    [[ -n "$config" && "$config" != null ]] && break
+  done
+  [[ -n "$config" && "$config" != null ]] || return 1
+  key="${kind}.${id}.nameservers.addresses"
+  file="${MD_NETPLAN_DIR:-/etc/netplan}/00-multidirectory-dns.yaml"
+  [[ ! -L "$file" ]] || return 1
+  if [[ -e "$file" ]] && ! grep -Fxq '# Managed by MULTIDIRECTORY DNS' "$file"; then return 1; fi
+  md_backup_once "$file" || return 1
+  tmp="$(mktemp "${file}.XXXXXX")" || return 1
+  if ! printf '# Managed by MULTIDIRECTORY DNS\nnetwork:\n  version: 2\n  %s:\n    "%s":\n      nameservers:\n        addresses: [%s]\n' \
+    "$kind" "$id" "${ns// /, }" > "$tmp" || ! mv -fT -- "$tmp" "$file"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  # Netplan concatenates arrays in filename order. Check the effective order
+  # before applying in case an administrator has an earlier configuration.
+  effective="$(netplan get "$key" | awk '/^- / {gsub(/["\047]/, "", $2); printf "%s ", $2}')" || return 1
+  [[ "$effective" == "$ns "* ]] || return 1
+  netplan apply
+}
+
+configure_dns_networkd() {
+  local ns="$1" iface="$2" config="$3" existing file tmp
+  [[ "$config" =~ ^[A-Za-z0-9_.-]+\.network$ ]] || return 1
+  existing="$(LC_ALL=C resolvectl dns "$iface")" || return 1
+  ns="$(ordered_dns_servers "$ns" "${existing#*:}")"
+  file="/etc/systemd/network/${config}.d/00-multidirectory-dns.conf"
+  [[ ! -L "$file" ]] || return 1
+  if [[ -e "$file" ]] && ! grep -Fxq '# Managed by MULTIDIRECTORY DNS' "$file"; then return 1; fi
+  md_backup_once "$file" || return 1
+  mkdir -p -- "${file%/*}" || return 1
+  tmp="$(mktemp "${file}.XXXXXX")" || return 1
+  if ! printf '# Managed by MULTIDIRECTORY DNS\n[Network]\nDNS=\nDNS=%s\n' "$ns" > "$tmp" ||
+    ! chmod 644 "$tmp" || ! mv -fT -- "$tmp" "$file"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  networkctl reload && networkctl reconfigure "$iface"
+}
+
+apply_domain_dns() {
+  local ns="$1" iface conn_uuid mapping network_file
+  iface="$(dns_route_iface "${ns%% *}")"
 
   # ALT etcnet profiles exposed by NetworkManager may be read-only. A failed
   # etcnet update is an error, not permission to overwrite the system resolver.
   if is_altlinux && [[ -d "$(alt_dns_ifaces_dir)" ]]; then
-    configure_dns_alt_etcnet "$ns"
+    configure_dns_alt_etcnet "$ns" "$iface"
     return $?
   fi
 
-  # Prefer the active connection manager. It owns /etc/resolv.conf on systems
-  # where the file contains "Generated by NetworkManager" and persists the
-  # DNS settings in the connection profile.
-  if configure_dns_networkmanager "$ns"; then
-    return 0
+  if [[ -n "$iface" ]] && have_cmd netplan; then
+    mapping="$(LC_ALL=C netplan generate --mapping "$iface" 2>/dev/null)" || :
+    if [[ "$mapping" =~ ^id=([^,]+),[[:space:]]backend= ]]; then
+      configure_dns_netplan "$ns" "${BASH_REMATCH[1]}"
+      return $?
+    fi
   fi
 
-  if configure_dns_systemd_resolved "$ns"; then
-    return 0
+  conn_uuid="$(networkmanager_dns_uuid "$iface")" || :
+  if [[ -n "$iface" && -n "$conn_uuid" ]]; then
+    configure_dns_networkmanager "$ns" "$iface" "$conn_uuid"
+    return $?
+  fi
+
+  if [[ -n "$iface" ]] && have_cmd networkctl; then
+    network_file="$(LC_ALL=C networkctl --no-pager status "$iface" 2>/dev/null |
+      awk '$1=="Network" && $2=="File:" && $3 ~ /^\// { print $3; exit }')" || :
+    if [[ -n "$network_file" ]]; then
+      # Generated Netplan definitions must be changed through Netplan.
+      [[ "${network_file##*/}" != 10-netplan-* ]] || return 1
+      configure_dns_networkd "$ns" "$iface" "${network_file##*/}"
+      return $?
+    fi
+  fi
+
+  case "$(readlink -f /etc/resolv.conf)" in
+    /run/systemd/resolve/*)
+      configure_dns_systemd_resolved "$ns"
+      return $?
+      ;;
+  esac
+  if grep -Eiq 'generated by|managed by|do not edit' /etc/resolv.conf 2>/dev/null; then
+    warn "The owner of /etc/resolv.conf could not be identified"
+    return 1
   fi
 
   configure_dns_static_resolv_conf "$ns"
+}
+
+md_set_resolv_first() {
+  local ns="$1" domain="${2:-}" mode="${3:-}" attempt
+  if [[ "$mode" != complete-bootstrap && -n "$domain" ]] && check_domain_srv "$domain"; then
+    log "System DNS already resolves LDAP and Kerberos SRV for ${domain}; DNS unchanged"
+    return 0
+  fi
+  apply_domain_dns "$ns" || return 1
+  if [[ "$mode" == bootstrap ]]; then
+    MD_BOOTSTRAP_DNS="$(ordered_dns_servers "${MD_BOOTSTRAP_DNS:-}" "$ns")"
+  fi
+  if have_cmd resolvectl; then resolvectl flush-caches >/dev/null 2>&1 || true; fi
+  [[ -z "$domain" ]] && return 0
+  check_domain_srv "$domain" && return 0
+  # resolved can retain the old server after NetworkManager updates its list.
+  # Flushing cached answers does not reset the current server for the link.
+  case "$(readlink -f /etc/resolv.conf)" in
+    /run/systemd/resolve/*)
+      log "Restarting systemd-resolved to select from the updated DNS list"
+      systemctl restart systemd-resolved.service || return 1
+      for attempt in 1 2 3; do
+        [[ "$attempt" == 1 ]] || sleep 1
+        check_domain_srv "$domain" && return 0
+      done
+      ;;
+  esac
+  return 1
 }
 
 valid_ipv4_address() {
@@ -689,6 +796,19 @@ dns_servers_csv() {
 prompt_configure_dns() {
   local choice dns_input dns_servers default_dns default_choice
   local default_dns_csv
+  local dns_domain="${1:-${DOMAIN:-}}" dns_server srv_failed mode=""
+  local -a dns_servers_list=()
+  dns_domain="${dns_domain,,}"
+  if [[ -n "${1:-}" ]]; then
+    mode=bootstrap
+  elif [[ "${MD_DNS_FROM_SERVICE_INFO:-0}" == 1 && -n "${MD_BOOTSTRAP_DNS:-}" ]] &&
+    [[ "$(ordered_dns_servers "$MD_BOOTSTRAP_DNS" "${MD_DNS_SERVER:-}")" != "$MD_BOOTSTRAP_DNS" ]]; then
+    mode=complete-bootstrap
+  fi
+  if [[ "$mode" != complete-bootstrap && -n "$dns_domain" ]] && check_domain_srv "$dns_domain"; then
+    log "System DNS already resolves LDAP and Kerberos SRV for ${dns_domain}; DNS unchanged"
+    return 0
+  fi
 
   if env_has_key MD_DNS_SERVER; then
     dns_input="${MD_DNS_SERVER:-}"
@@ -709,7 +829,7 @@ prompt_configure_dns() {
         log "DNS input validated: $(dns_servers_csv "$dns_servers")"
         log "Using DNS servers from environment: ${dns_servers}"
         MD_DNS_SERVER="$dns_servers"
-        md_set_resolv_first "$dns_servers" || die "Failed to set DNS from environment"
+        md_set_resolv_first "$dns_servers" "$dns_domain" "$mode" || die "Failed to set and verify DNS from environment"
         return 0
         ;;
     esac
@@ -731,7 +851,7 @@ prompt_configure_dns() {
   tty_echo "2. $(ui_text "No" "Нет")"
 
   while true; do
-    read_tty choice "$(ui_text "Select (1/2) [${default_choice}]:" "Выберите (1/2) [${default_choice}]:")"
+    read_tty choice "$(ui_text "Select (1/2) [${default_choice}]:" "Выберите (1/2) [${default_choice}]:")" || return 1
     choice="${choice:-$default_choice}"
     case "$choice" in
       1)
@@ -739,19 +859,28 @@ prompt_configure_dns() {
           dns_input=""
           dns_servers=""
           if [[ -n "$default_dns_csv" ]]; then
-            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [${default_dns_csv}]:" "Введите IP-адреса DNS-серверов через запятую [${default_dns_csv}]:")"
+            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [${default_dns_csv}]:" "Введите IP-адреса DNS-серверов через запятую [${default_dns_csv}]:")" || return 1
             dns_input="${dns_input:-$default_dns_csv}"
           else
-            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [example: 192.168.1.10 or 8.8.8.8,1.1.1.1]:" "Введите IP-адреса DNS-серверов через запятую [пример: 192.168.1.10 или 8.8.8.8,1.1.1.1]:")"
+            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [example: 192.168.1.10 or 8.8.8.8,1.1.1.1]:" "Введите IP-адреса DNS-серверов через запятую [пример: 192.168.1.10 или 8.8.8.8,1.1.1.1]:")" || return 1
           fi
           if dns_servers="$(normalize_dns_servers "$dns_input")"; then
+            if [[ -n "$dns_domain" ]]; then
+              srv_failed=0
+              read -r -a dns_servers_list <<< "$dns_servers"
+              for dns_server in "${dns_servers_list[@]}"; do
+                check_domain_srv "$dns_domain" "$dns_server" || srv_failed=1
+              done
+              if (( srv_failed )); then
+                domain_dns_error
+                continue
+              fi
+            fi
             log "DNS input validated: $(dns_servers_csv "$dns_servers")"
             MD_DNS_SERVER="$dns_servers"
-            if md_set_resolv_first "$dns_servers"; then
-              return 0
-            else
-              warn "$(ui_text "Failed to set DNS. Please check the IP addresses and network." "Не удалось настроить DNS. Проверьте IP-адреса и сеть.")"
-            fi
+            md_set_resolv_first "$dns_servers" "$dns_domain" "$mode" ||
+              die "$(ui_text "Failed to apply and verify DNS. Check the IP addresses and network." "Не удалось применить и проверить DNS. Проверьте IP-адреса и сеть.")"
+            return 0
           else
             warn "$(ui_text "Invalid DNS input. Example: 192.168.1.10 or 8.8.8.8,1.1.1.1" "Некорректные DNS-адреса. Пример: 192.168.1.10 или 8.8.8.8,1.1.1.1")"
           fi

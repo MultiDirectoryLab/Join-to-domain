@@ -68,6 +68,10 @@ discover_and_validate_domain() {
   if [[ -n "$service_domain" && "$DOMAIN" != "$service_domain" ]]; then
     die "Domain from RootDSE does not match service_info: ${DOMAIN} != ${service_domain}"
   fi
+  if [[ "${SERVICE_INFO_LEGACY:-0}" == 1 ]] && ! check_domain_srv "$DOMAIN"; then
+    domain_dns_error
+    die "$(ui_text "Domain LDAP and Kerberos SRV records are required" "Не найдены необходимые SRV-записи LDAP и Kerberos")"
+  fi
   rootdse_dns_host="$(printf '%s' "$rootdse_response" | api_response_attribute "dnsHostName")"
 
   log "Detected domain: ${DOMAIN}"

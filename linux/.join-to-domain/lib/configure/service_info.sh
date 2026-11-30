@@ -99,9 +99,30 @@ select_service_dns() {
   printf '%s\n' "$selected"
 }
 
+domain_dns_error() {
+  tty_echo "${RED:-\033[0;31m}$(ui_text 'The domain is not responding. Specify the MULTIDIRECTORY DNS server(s)' 'Домен не отвечает, укажите DNS сервер(а) MULTIDIRECTORY')${NC:-\033[0m}"
+}
+
+check_domain_srv() {
+  local domain="$1" service name response result=0
+  local -a resolver=()
+  [[ -z "${2:-}" ]] || resolver=("@$2")
+  for service in _ldap _kerberos; do
+    name="${service}._tcp.${domain}."
+    if response="$(dig -r "${resolver[@]}" "$name" IN SRV +time=2 +tries=1 +nosearch +noall +answer)" &&
+      awk -v name="$name" 'tolower($1) == name && $3 == "IN" && $4 == "SRV" && $7 > 0 && $8 != "." && NF >= 8 { found=1 } END { exit !found }' <<< "$response"; then
+      log "[DNS_SRV] name=${name} server=${2:-system} result=success"
+    else
+      log "[DNS_SRV] name=${name} server=${2:-system} result=failed"
+      result=1
+    fi
+  done
+  return "$result"
+}
+
 load_service_info() {
   local body errors http_code domain edition server selected parent curl_rc=0 line
-  local -a servers=()
+  local -a servers=() soa_servers=() srv_servers=()
   log "[SERVICE_INFO] request=started api_host=${API_HOST} endpoint=${API_RESOLVED_IP:-${API_HOST}} port=443"
   body="$(mktemp "${TMPDIR:-/tmp}/md-service-info.XXXXXX")" || return 1
   errors="$(mktemp "${TMPDIR:-/tmp}/md-service-errors.XXXXXX")" || { rm -f "$body"; return 1; }
@@ -158,17 +179,28 @@ load_service_info() {
     if [[ "$parent" == "$domain" ]] || ! valid_join_domain "$parent" ||
       ! selected="$(select_service_dns "$parent" "${servers[@]}")"; then
       log '[SERVICE_INFO] result=failed reason=no_dns_server_validates_zone'
+      domain_dns_error
       warn "$(ui_text 'Could not validate the MULTIDIRECTORY DNS zone; none of the discovered DNS servers passed the check. See the log for details.' 'Не удалось проверить DNS-зону MULTIDIRECTORY: ни один из обнаруженных DNS-серверов не прошёл проверку. Подробности в журнале.')"
       return 1
     fi
     log "[SERVICE_INFO] reported_host=${domain} verified_zone=${parent}"
     domain="$parent"
   fi
+  read -r -a soa_servers <<< "$selected"
+  for server in "${soa_servers[@]}"; do
+    if check_domain_srv "$domain" "$server"; then srv_servers+=("$server"); fi
+  done
+  if (( ${#srv_servers[@]} == 0 )); then
+    domain_dns_error
+    return 1
+  fi
+  selected="${srv_servers[*]}"
   DOMAIN="$domain"
   EDITION="$edition"
   WITH_SALT=0
   [[ "$edition" != enterprise ]] || WITH_SALT=1
   MD_DNS_SERVER="$selected"
+  MD_DNS_FROM_SERVICE_INFO=1
   JOIN_TO_DOMAIN_ENV_KEYS="${JOIN_TO_DOMAIN_ENV_KEYS:-} EDITION WITH_SALT MD_DNS_SERVER "
   log "MultiDirectory service_info: domain=${DOMAIN}; edition=${EDITION}; fastest DNS=${MD_DNS_SERVER}"
   log "[SERVICE_INFO] result=success selected_dns=${MD_DNS_SERVER}"
@@ -193,7 +225,7 @@ select_service_api_host() {
       API_HOST="$candidate"
       break
     fi
-    warn "$(ui_text "Cannot resolve ${candidate}" "Не удалось разрешить ${candidate}")"
+    domain_dns_error
     if [[ "${MD_SWITCH_PROBE:-0}" == 1 ]]; then
       read_tty candidate "$(ui_text 'Enter the new controller IPv4 address:' 'Введите IPv4-адрес нового контроллера:')" || return 1
       continue
@@ -206,7 +238,7 @@ select_service_api_host() {
       1)
         read_tty candidate "$(ui_text 'Enter a MULTIDIRECTORY IPv4 address or domain:' 'Введите IPv4-адрес или домен MULTIDIRECTORY:')" || return 1
         ;;
-      2) prompt_configure_dns || return 1 ;;
+      2) prompt_configure_dns "$candidate" || return 1 ;;
       3) return 1 ;;
       *) warn "$(ui_text 'Enter 1, 2 or 3' 'Введите 1, 2 или 3')" ;;
     esac
@@ -240,11 +272,13 @@ load_legacy_domain_settings() {
   EDITION="$edition"
   WITH_SALT=0
   [[ "$edition" != enterprise ]] || WITH_SALT=1
+  SERVICE_INFO_LEGACY=1
   log "Using legacy domain discovery; edition=${EDITION}"
 }
 
 prepare_service_info() {
   local version status known=0
+  SERVICE_INFO_LEGACY=0
   select_service_api_host || return 1
   install_md_server_certificate || return 1
   version="$(discover_service_version)" || version=""
