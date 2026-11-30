@@ -39,8 +39,13 @@ curl() {
   return "$CURL_RC"
 }
 dig() {
-  local arg ip="" latency
-  for arg in "$@"; do [[ "$arg" != @* ]] || ip="${arg#@}"; done
+  local arg ip="" zone="" latency
+  for arg in "$@"; do
+    case "$arg" in
+      @*) ip="${arg#@}" ;;
+      *.) zone="$arg" ;;
+    esac
+  done
   printf '%s\n' "$ip" >> "$TMP_ROOT/dns-calls"
   case "$ip" in
     10.0.0.1) return 9 ;;
@@ -50,7 +55,12 @@ dig() {
     10.0.0.5) latency=80 ;;
     *) return 9 ;;
   esac
-  printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa rd; QUERY: 1, ANSWER: 1\n;; ANSWER SECTION:\nmd.ru. 300 IN SOA dc.md.ru. root.md.ru. 1 2 3 4 5\n;; Query time: %s msec\n' "$latency"
+  if [[ "$zone" == dc.geo.md.ru. ]]; then
+    printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; AUTHORITY SECTION:\ngeo.md.ru. 300 IN SOA dc.geo.md.ru. root.geo.md.ru. 1 2 3 4 5\n'
+    return 0
+  fi
+  [[ "$zone" == "${MOCK_ZONE:-md.ru}." ]] || return 0
+  printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr aa rd; QUERY: 1, ANSWER: 1\n;; ANSWER SECTION:\n%s 300 IN SOA dc.%s root.%s 1 2 3 4 5\n;; Query time: %s msec\n' "$zone" "$zone" "$zone" "$latency"
 }
 load_service_info
 [[ "$DOMAIN" == md.ru && "$EDITION" == enterprise && "$WITH_SALT" == 1 ]]
@@ -62,6 +72,15 @@ grep -q '/api/system/service_info' "$TMP_ROOT/curl-call"
 PAYLOAD="${PAYLOAD/Enterprise/Community}"
 load_service_info
 [[ "$EDITION" == community && "$WITH_SALT" == 0 ]]
+(
+  MOCK_ZONE=geo.md.ru
+  PAYLOAD="${PAYLOAD/md.ru/DC.GEO.MD.RU}"
+  load_service_info
+  [[ "$DOMAIN" == geo.md.ru && "$MD_DNS_SERVER" == '10.0.0.3 10.0.0.4 10.0.0.2' ]]
+  PAYLOAD="${PAYLOAD/DC.GEO.MD.RU/geo.md.ru}"
+  load_service_info
+  [[ "$DOMAIN" == geo.md.ru ]]
+)
 for PAYLOAD in \
   'invalid json' \
   '{}' \

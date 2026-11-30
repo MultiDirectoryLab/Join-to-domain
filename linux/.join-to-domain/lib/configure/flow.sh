@@ -94,7 +94,7 @@ join_domain() {
     install_md_server_certificate || die "Failed to install verified controller certificate"
     [[ "$(openssl x509 -in "$CURL_CA_BUNDLE" -noout -fingerprint -sha256)" == "$switch_certificate" ]] || die "Verified controller certificate changed during domain switch"
   else
-    prepare_service_info || die "$(ui_text "Failed to obtain domain settings from MultiDirectory" "Не удалось получить параметры домена от MultiDirectory")"
+    prepare_service_info || die "$(ui_text "Failed to obtain domain settings from MULTIDIRECTORY" "Не удалось получить параметры домена от MULTIDIRECTORY")"
   fi
   validate_files_structure
   require_salt_minion_ready

@@ -9,7 +9,7 @@ run_scenario() (
   local operation="$1" scenario="$2" edition="$3" module
   local events="$TMP_ROOT/$operation-$scenario-$edition"
   : > "$events"
-  for module in identity_dns state api validation rejoin flow; do
+  for module in identity_dns state api validation templates rejoin flow; do
     # shellcheck source=/dev/null
     . "$ROOT_DIR/linux/.join-to-domain/lib/configure/$module.sh"
   done
@@ -81,10 +81,51 @@ run_scenario() (
   discover_controller_fqdn() { CONTROLLER_FQDN="$1"; }
   controller_fqdn_resolves_to_address() { return 0; }
   configure_salt_master_from_api_ip() { mark salt-master; }
-  prompt_change_hostname() { mark discovered; exit 0; }
+  check_domain_configs() {
+    local template config
+    [[ "$CONTROLLER_FQDN" == dc.md.ru && "$DOMAIN" == md.ru && "$REALM" == MD.RU ]] || exit 21
+    HOSTNAME=client
+    FQDN=client.md.ru
+    for template in krb5.conf sssd.conf.d/default-sssd.conf sssd.conf.d/astra-se-parsec-sssd.conf; do
+      config="$TMP_ROOT/${template##*/}"
+      cp "$ROOT_DIR/linux/.join-to-domain/files/$template" "$config"
+      apply_placeholders_to_file "$config"
+      if [[ "$template" == krb5.conf ]]; then
+        grep -Eq '^ +kdc = md\.ru$' "$config" || exit 21
+        grep -Eq '^ +admin_server = md\.ru$' "$config" || exit 21
+      else
+        grep -Fxq 'ldap_uri = ldap://md.ru' "$config" || exit 21
+        grep -Fxq 'ldap_user_name = sAMAccountName' "$config" || exit 21
+        grep -Fxq 'krb5_server = md.ru' "$config" || exit 21
+        grep -Fxq 'krb5_kpasswd = md.ru' "$config" || exit 21
+      fi
+    done
+    if [[ "$operation" == rejoin ]]; then
+      local krb5_conf="$TMP_ROOT/krb5.conf" sssd_conf="$TMP_ROOT/default-sssd.conf"
+      sed -i 's/= md\.ru$/= dc.md.ru/' "$krb5_conf"
+      sed -i 's#^ldap_uri = .*#ldap_uri = ldap://dc.md.ru#; s/^\(krb5_.* = \)md\.ru$/\1dc.md.ru/' "$sssd_conf"
+      sed -i '/^ldap_user_name = /d' "$sssd_conf"
+      printf '\n[domain/other.ru]\nkrb5_server = dc.other.ru\nldap_user_name = uid\n' >> "$sssd_conf"
+      refresh_rejoin_domain_configs "$krb5_conf" "$sssd_conf"
+      grep -Fxq 'ldap_user_name = sAMAccountName' "$sssd_conf" || exit 21
+      sed -i 's/^ldap_user_name = sAMAccountName$/ldap_user_name = cn/' "$sssd_conf"
+      refresh_rejoin_domain_configs "$krb5_conf" "$sssd_conf"
+      refresh_rejoin_domain_configs "$krb5_conf" "$sssd_conf"
+      [[ "$(grep -Fxc 'ldap_user_name = sAMAccountName' "$sssd_conf")" == 1 ]] || exit 21
+      ! grep -Fxq 'ldap_user_name = cn' "$sssd_conf" || exit 21
+      grep -Fxq 'ldap_user_name = uid' "$sssd_conf" || exit 21
+      grep -Eq '^ +kdc = md\.ru$' "$krb5_conf" || exit 21
+      grep -Eq '^ +admin_server = md\.ru$' "$krb5_conf" || exit 21
+      grep -Fxq 'ldap_uri = ldap://md.ru' "$sssd_conf" || exit 21
+      grep -Fxq 'krb5_server = md.ru' "$sssd_conf" || exit 21
+      grep -Fxq 'krb5_kpasswd = md.ru' "$sssd_conf" || exit 21
+      grep -Fxq 'krb5_server = dc.other.ru' "$sssd_conf" || exit 21
+    fi
+  }
+  prompt_change_hostname() { check_domain_configs; mark discovered; exit 0; }
   valid_hostname() { return 0; }
   resolve_computer_object() { mark remote-read; }
-  recovery_rejoin_domain() { mark discovered; exit 0; }
+  recovery_rejoin_domain() { check_domain_configs; mark discovered; exit 0; }
   # These are writes and must never be reached before successful discovery.
   install_static_configs() { mark local-write; exit 20; }
   create_computer_object_if_needed() { mark remote-write; exit 20; }

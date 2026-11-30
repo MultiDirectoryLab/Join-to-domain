@@ -123,6 +123,24 @@ on_recovery_rejoin_signal() {
   exit 130
 }
 
+refresh_rejoin_domain_configs() {
+  local krb5_conf="$1" sssd_conf="$2"
+  local realm_pattern="${REALM//./\\.}" domain_pattern="${DOMAIN//./\\.}"
+
+  sed -i "/^[[:space:]]*${realm_pattern}[[:space:]]*=[[:space:]]*{/,/^[[:space:]]*}/ {
+    s/^\([[:space:]]*kdc[[:space:]]*=[[:space:]]*\).*/\1${KDC}/
+    s/^\([[:space:]]*admin_server[[:space:]]*=[[:space:]]*\).*/\1${KADMIN}/
+  }" "$krb5_conf"
+  local domain_section="^[[:space:]]*\[domain\/${domain_pattern}\][[:space:]]*$"
+  sed -i -e "/${domain_section}/a ldap_user_name = sAMAccountName" \
+    -e "/${domain_section}/,/^[[:space:]]*\[/ {
+    /^[[:space:]]*ldap_user_name[[:space:]]*=/d
+    s#^\([[:space:]]*ldap_uri[[:space:]]*=[[:space:]]*\).*#\1${URI}#
+    s/^\([[:space:]]*krb5_server[[:space:]]*=[[:space:]]*\).*/\1${KDC}/
+    s/^\([[:space:]]*krb5_kpasswd[[:space:]]*=[[:space:]]*\).*/\1${KDC}/
+  }" "$sssd_conf"
+}
+
 recovery_rejoin_domain() {
   touch "${MD_BACKUP_DIR}/local-configuration-started"
   remove_legacy_sssd_capability_override
@@ -142,6 +160,7 @@ recovery_rejoin_domain() {
       ;;
   esac
 
+  refresh_rejoin_domain_configs /etc/krb5.conf /etc/sssd/sssd.conf
   info "$(ui_text "Requesting new Kerberos keytab" "Запрос нового Kerberos keytab")"
   api_ktadd_download "$access_token" "host/${HOSTNAME}" "host/${FQDN}"
   validate_keytab
@@ -220,7 +239,7 @@ rejoin_domain_configure() {
   if [[ "$LOCAL_JOIN_STATE" == "managed_join" ]]; then
     info "$(ui_text "Existing local domain configuration found" "Обнаружена локальная конфигурация домена")"
   else
-    warn "$(ui_text "Partial MultiDirectory configuration detected" "Обнаружена частичная конфигурация MultiDirectory")"
+    warn "$(ui_text "Partial MULTIDIRECTORY configuration detected" "Обнаружена частичная конфигурация MULTIDIRECTORY")"
     info "$(ui_text "Remote computer state must be verified" "Необходимо проверить состояние компьютера в каталоге")"
   fi
 
@@ -245,9 +264,9 @@ rejoin_domain_configure() {
   info "$(ui_text "Existing domain configuration is valid and will be reused" "Существующая доменная конфигурация корректна и будет использована повторно")"
 
   start_rejoin_transaction
-  prepare_service_info || die "$(ui_text "Failed to obtain domain settings from MultiDirectory" "Не удалось получить параметры домена от MultiDirectory")"
+  prepare_service_info || die "$(ui_text "Failed to obtain domain settings from MULTIDIRECTORY" "Не удалось получить параметры домена от MULTIDIRECTORY")"
   [[ "$DOMAIN" == "$SAVED_DOMAIN" ]] || die "Domain from service_info does not match saved domain"
-  [[ "$EDITION" == "$SAVED_EDITION" ]] || die "$(ui_text "MultiDirectory edition has changed; use Join to rebuild domain configuration" "Редакция MultiDirectory изменилась; используйте Join для перестройки доменной конфигурации")"
+  [[ "$EDITION" == "$SAVED_EDITION" ]] || die "$(ui_text "MULTIDIRECTORY edition has changed; use Join to rebuild domain configuration" "Редакция MULTIDIRECTORY изменилась; используйте Join для перестройки доменной конфигурации")"
   validate_files_structure
   require_salt_minion_ready
   prompt_configure_dns

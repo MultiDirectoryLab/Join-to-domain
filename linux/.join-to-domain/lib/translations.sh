@@ -17,7 +17,7 @@ tr_text() {
     ru:prompt.select) printf 'Выберите пункт' ;;
     ru:prompt.md_server) printf 'Введите адрес сервера MD (IPv4/DOMAIN/FQDN), например 10.1.1.1/domain.ru/dc1.domain.ru:' ;;
     ru:prompt.md_server_fqdn) printf 'Введите FQDN домена/сервера MD:' ;;
-    ru:prompt.dns_servers) printf 'Введите IP-адреса DNS-серверов через запятую [пример: 8.8.8.8 или 8.8.8.8,1.1.1.1]:' ;;
+    ru:prompt.dns_servers) printf 'Введите IP-адреса DNS-серверов через запятую [пример: 192.168.1.10 или 8.8.8.8,1.1.1.1]:' ;;
     ru:prompt.press_enter) printf 'Нажмите Enter, чтобы вернуться в главное меню...' ;;
     ru:prompt.reboot) printf 'Вы уверены, что хотите перезагрузить компьютер?' ;;
     ru:answer.yes) printf 'Да' ;;
@@ -30,7 +30,7 @@ tr_text() {
     ru:error.invalid_12) printf 'Неверный пункт. Выберите 1 или 2.' ;;
     ru:status.return_menu) printf 'Возврат в главное меню.' ;;
     ru:leave.title) printf 'Обнаружена конфигурация домена.' ;;
-    ru:leave.description) printf 'Будет выполнен безопасный выход из MultiDirectory.' ;;
+    ru:leave.description) printf 'Будет выполнен безопасный выход из MULTIDIRECTORY.' ;;
     ru:leave.keep) printf 'PAM, NSS, SSH, имя компьютера и hosts будут сохранены, если изменение не пройдёт проверки безопасности.' ;;
     ru:leave.continue) printf 'Продолжить безопасный выход' ;;
     ru:leave.cancel) printf 'Отмена и возврат в главное меню' ;;
@@ -48,7 +48,7 @@ tr_text() {
     *:prompt.select) printf 'Select an option' ;;
     *:prompt.md_server) printf 'Enter MD server address (IPv4/DOMAIN/FQDN), for example 10.1.1.1/domain.ru/dc1.domain.ru:' ;;
     *:prompt.md_server_fqdn) printf 'Enter MD domain/server FQDN:' ;;
-    *:prompt.dns_servers) printf 'Enter DNS server IP addresses separated by commas [example: 8.8.8.8 or 8.8.8.8,1.1.1.1]:' ;;
+    *:prompt.dns_servers) printf 'Enter DNS server IP addresses separated by commas [example: 192.168.1.10 or 8.8.8.8,1.1.1.1]:' ;;
     *:prompt.press_enter) printf 'Press Enter to return to the main menu...' ;;
     *:prompt.reboot) printf 'Are you sure you want to reboot this PC?' ;;
     *:answer.yes) printf 'Yes' ;;
@@ -61,7 +61,7 @@ tr_text() {
     *:error.invalid_12) printf 'Invalid option. Please select 1 or 2.' ;;
     *:status.return_menu) printf 'Returning to main menu.' ;;
     *:leave.title) printf 'Domain-related configuration was found.' ;;
-    *:leave.description) printf 'This will perform a safe MultiDirectory leave.' ;;
+    *:leave.description) printf 'This will perform a safe MULTIDIRECTORY leave.' ;;
     *:leave.keep) printf 'PAM, NSS, SSH, hostname and hosts files will be kept unless a change passes safety checks.' ;;
     *:leave.continue) printf 'Continue safe leave' ;;
     *:leave.cancel) printf 'Cancel and return to main menu' ;;
@@ -191,7 +191,7 @@ runtime_text() {
     "Server certificate does not cover DNS name "*) printf 'Сертификат сервера не содержит DNS-имя %s' "${text#Server certificate does not cover DNS name }" ;;
     "Unsupported system CA trust store") printf 'Неподдерживаемое системное хранилище сертификатов' ;;
     "TLS verification failed"*) printf 'Проверка TLS завершилась ошибкой%s' "${text#TLS verification failed}" ;;
-    "Changed MultiDirectory certificate was not accepted") printf 'Изменённый сертификат MultiDirectory не был принят' ;;
+    "Changed MULTIDIRECTORY certificate was not accepted") printf 'Изменённый сертификат MULTIDIRECTORY не был принят' ;;
     "Active join backup is missing or corrupted") printf 'Активная резервная копия присоединения отсутствует или повреждена' ;;
     "Ignoring invalid "*) printf 'Некорректное сохранённое значение проигнорировано: %s' "${text#Ignoring invalid }" ;;
     "No valid join state values found in "*) printf 'В файле состояния не найдено корректных значений: %s' "${text#No valid join state values found in }" ;;

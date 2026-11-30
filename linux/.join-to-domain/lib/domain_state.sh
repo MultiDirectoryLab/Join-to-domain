@@ -190,18 +190,18 @@ detect_domain_state() {
 
   if [[ -f "$MD_JOIN_ENV" ]]; then
     managed=1
-    add_domain_state_reason "MultiDirectory join state found: ${MD_JOIN_ENV}"
+    add_domain_state_reason "MULTIDIRECTORY join state found: ${MD_JOIN_ENV}"
   fi
 
   detected_manifest="$(authoritative_domain_manifest 2>/dev/null || true)"
   if manifest_has_tracked_paths "$detected_manifest"; then
     managed=1
-    add_domain_state_reason "MultiDirectory manifest found: ${detected_manifest}"
+    add_domain_state_reason "MULTIDIRECTORY manifest found: ${detected_manifest}"
   fi
 
   if [[ -f "${MD_ROLLBACK_MARKER:-${MD_STATE_DIR}/rollback-in-progress}" ]] && manifest_has_tracked_paths "$detected_manifest"; then
     partial=1
-    add_domain_state_reason "MultiDirectory rollback marker found: ${MD_ROLLBACK_MARKER:-${MD_STATE_DIR}/rollback-in-progress}"
+    add_domain_state_reason "MULTIDIRECTORY rollback marker found: ${MD_ROLLBACK_MARKER:-${MD_STATE_DIR}/rollback-in-progress}"
   fi
 
   if have_cmd realm && realm list 2>/dev/null | grep -q '^[^[:space:]]'; then
@@ -240,7 +240,7 @@ detect_domain_state() {
 
   if [[ -f /etc/systemd/resolved.conf.d/MultiDirectory.conf ]]; then
     partial=1
-    add_domain_state_reason "MultiDirectory DNS configuration found: /etc/systemd/resolved.conf.d/MultiDirectory.conf"
+    add_domain_state_reason "MULTIDIRECTORY DNS configuration found: /etc/systemd/resolved.conf.d/MultiDirectory.conf"
   fi
 
   if [[ -f /etc/ssh/sshd_config.d/ssh_md.conf ]]; then

@@ -26,25 +26,25 @@ validate_md_server_certificate() {
 
   if valid_ipv4_address "${API_HOST}"; then
     openssl x509 -in "$certificate" -noout -checkip "${API_HOST}" >/dev/null 2>&1 \
-      || die "$(ui_text "MultiDirectory certificate is not valid for IP ${API_HOST}. Use a matching FQDN or reissue the server certificate with this IP SAN" "Сертификат MultiDirectory не подходит для IP ${API_HOST}. Используйте корректный FQDN или перевыпустите сертификат сервера с этим IP SAN")"
+      || die "$(ui_text "MULTIDIRECTORY certificate is not valid for IP ${API_HOST}. Use a matching FQDN or reissue the server certificate with this IP SAN" "Сертификат MULTIDIRECTORY не подходит для IP ${API_HOST}. Используйте корректный FQDN или перевыпустите сертификат сервера с этим IP SAN")"
   else
     openssl x509 -in "$certificate" -noout -checkhost "${API_HOST}" >/dev/null 2>&1 \
-      || die "$(ui_text "MultiDirectory certificate is not valid for DNS name ${API_HOST}; check the server certificate SAN" "Сертификат MultiDirectory не подходит для DNS-имени ${API_HOST}; проверьте SAN сертификата сервера")"
+      || die "$(ui_text "MULTIDIRECTORY certificate is not valid for DNS name ${API_HOST}; check the server certificate SAN" "Сертификат MULTIDIRECTORY не подходит для DNS-имени ${API_HOST}; проверьте SAN сертификата сервера")"
   fi
 
   not_before="$(LC_ALL=C openssl x509 -in "$certificate" -noout -startdate)" \
     && not_before="$(LC_ALL=C date -u -d "${not_before#*=}" +%s)" \
-    || die "Unable to read MultiDirectory certificate notBefore"
+    || die "Unable to read MULTIDIRECTORY certificate notBefore"
   not_after="$(LC_ALL=C openssl x509 -in "$certificate" -noout -enddate)" \
     && not_after="$(LC_ALL=C date -u -d "${not_after#*=}" +%s)" \
-    || die "Unable to read MultiDirectory certificate notAfter"
+    || die "Unable to read MULTIDIRECTORY certificate notAfter"
   now="$(date -u +%s)"
   if (( now < not_before )); then
     log "[TLS_CERT] validity=not_yet_valid; client_epoch=${now}; not_before_epoch=${not_before}"
-    die "$(ui_text "MultiDirectory certificate is not yet valid. Check certificate dates and client/server time synchronization" "Сертификат MultiDirectory ещё не вступил в силу. Проверьте даты сертификата и синхронизацию времени клиента и сервера")"
+    die "$(ui_text "MULTIDIRECTORY certificate is not yet valid. Check certificate dates and client/server time synchronization" "Сертификат MULTIDIRECTORY ещё не вступил в силу. Проверьте даты сертификата и синхронизацию времени клиента и сервера")"
   elif (( now > not_after )); then
     log "[TLS_CERT] validity=expired; client_epoch=${now}; not_after_epoch=${not_after}"
-    die "$(ui_text "MultiDirectory certificate has expired. Check certificate dates and time synchronization" "Срок действия сертификата MultiDirectory истёк. Проверьте даты сертификата и синхронизацию времени")"
+    die "$(ui_text "MULTIDIRECTORY certificate has expired. Check certificate dates and time synchronization" "Срок действия сертификата MULTIDIRECTORY истёк. Проверьте даты сертификата и синхронизацию времени")"
   fi
   log "[TLS_CERT] identity=ok; validity=ok"
 }
@@ -65,7 +65,7 @@ refresh_md_trust_store() {
 verify_md_server_tls() {
   local tls_error tls_rc
   [[ -n "${CURL_CA_BUNDLE:-}" && -s "$CURL_CA_BUNDLE" ]] \
-    || die "TLS verification failed: MultiDirectory certificate bundle is missing"
+    || die "TLS verification failed: MULTIDIRECTORY certificate bundle is missing"
   tls_error="$(mktemp)"
   # The accepted certificate is the trust source for every API request.
   # Validate it first; a system-store diagnostic must never bypass this check.
@@ -78,10 +78,10 @@ verify_md_server_tls() {
     log "TLS verification: host=${API_HOST}; endpoint=${API_RESOLVED_IP:-${API_HOST}}; trust=accepted_certificate; curl_exit=${tls_rc}; detail=$(cat "$tls_error")"
     if [[ "$tls_rc" -eq 60 ]] && LC_ALL=C grep -qi 'certificate is not yet valid' "$tls_error"; then
       rm -f "$tls_error"
-      die "$(ui_text "MultiDirectory certificate is not yet valid. Check certificate dates and client/server time synchronization" "Сертификат MultiDirectory ещё не вступил в силу. Проверьте даты сертификата и синхронизацию времени клиента и сервера")"
+      die "$(ui_text "MULTIDIRECTORY certificate is not yet valid. Check certificate dates and client/server time synchronization" "Сертификат MULTIDIRECTORY ещё не вступил в силу. Проверьте даты сертификата и синхронизацию времени клиента и сервера")"
     fi
     rm -f "$tls_error"
-    die "$(ui_text "TLS verification failed with the accepted MultiDirectory certificate (curl ${tls_rc})" "Проверка TLS по принятому сертификату MultiDirectory не пройдена (curl ${tls_rc})")"
+    die "$(ui_text "TLS verification failed with the accepted MULTIDIRECTORY certificate (curl ${tls_rc})" "Проверка TLS по принятому сертификату MULTIDIRECTORY не пройдена (curl ${tls_rc})")"
   fi
   # ALT's generated bundle can omit a self-signed server certificate without
   # CA constraints. API calls still verify TLS using CURL_CA_BUNDLE above.
@@ -95,7 +95,7 @@ verify_md_server_tls() {
       log "TLS verification: host=${API_HOST}; trust=ALT_system_store; curl_exit=${tls_rc}; detail=$(cat "$tls_error")"
       rm -f "$tls_error"
       if [[ "$tls_rc" -eq 60 ]]; then
-        warn "$(ui_text "ALT system trust store does not validate this certificate; API TLS verification uses the accepted MultiDirectory certificate" "Системное хранилище ALT не подтверждает сертификат; TLS запросов API проверяется по принятому сертификату MultiDirectory")"
+        warn "$(ui_text "ALT system trust store does not validate this certificate; API TLS verification uses the accepted MULTIDIRECTORY certificate" "Системное хранилище ALT не подтверждает сертификат; TLS запросов API проверяется по принятому сертификату MULTIDIRECTORY")"
         return 0
       fi
       die "$(ui_text "TLS system trust check failed (curl ${tls_rc}); see the log for transport details" "Проверка TLS через системное хранилище завершилась ошибкой (curl ${tls_rc}); подробности подключения в журнале")"
@@ -169,11 +169,11 @@ install_md_server_certificate() {
     local installed_fingerprint choice
     log_md_certificate_diagnostics "$trust_file" installed
     installed_fingerprint="$(openssl x509 -in "$trust_file" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')"
-    warn "$(ui_text "The MultiDirectory server certificate has changed" "Сертификат сервера MultiDirectory изменился")"
+    warn "$(ui_text "The MULTIDIRECTORY server certificate has changed" "Сертификат сервера MULTIDIRECTORY изменился")"
     tty_echo "$(ui_text "Installed SHA-256: ${installed_fingerprint:-unknown}" "Установленный SHA-256: ${installed_fingerprint:-неизвестен}")"
     tty_echo "$(ui_text "Received SHA-256: ${fingerprint}" "Полученный SHA-256: ${fingerprint}")"
     read_tty choice "$(ui_text "Trust the changed certificate? (1 - yes, 2 - cancel):" "Доверять изменённому сертификату? (1 — да, 2 — отмена):")"
-    [[ "$choice" == 1 ]] || die "Changed MultiDirectory certificate was not accepted"
+    [[ "$choice" == 1 ]] || die "Changed MULTIDIRECTORY certificate was not accepted"
   fi
 
   warn "$(ui_text "Trusting certificate received on first connection (TOFU), SHA-256: ${fingerprint}" "Устанавливается доверие сертификату, полученному при первом подключении (TOFU), SHA-256: ${fingerprint}")"
@@ -213,7 +213,7 @@ install_md_server_certificate() {
       -addtrust serverAuth \
       -trustout \
       -out "${tmp_trusted}" \
-      || die "Failed to mark the MultiDirectory certificate as trusted for TLS"
+      || die "Failed to mark the MULTIDIRECTORY certificate as trusted for TLS"
     install -m 0644 "${tmp_trusted}" "${trust_file}"
     md_track "${trust_file}"
     update-ca-trust extract >> "$LOG_FILE" 2>&1
@@ -262,9 +262,9 @@ renew_md_server_certificate() {
   pin_api_host "${API_HOST}" \
     || die "Failed to resolve an IPv4 address for API host ${API_HOST}"
 
-  activity_start "$(ui_text "Renewing the MultiDirectory certificate" "Обновление сертификата MultiDirectory")"
+  activity_start "$(ui_text "Renewing the MULTIDIRECTORY certificate" "Обновление сертификата MULTIDIRECTORY")"
   install_md_server_certificate
   activity_stop
   log "MultiDirectory TLS certificate renewed successfully"
-  user_ok "$(ui_text "MultiDirectory TLS certificate renewed successfully" "TLS-сертификат MultiDirectory успешно обновлён")"
+  user_ok "$(ui_text "MULTIDIRECTORY TLS certificate renewed successfully" "TLS-сертификат MULTIDIRECTORY успешно обновлён")"
 }

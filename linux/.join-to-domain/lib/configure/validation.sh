@@ -60,7 +60,6 @@ discover_and_validate_domain() {
   DOMAIN="$(printf '%s' "$LDAP_BASE_DN" | dn_to_domain)"
   [[ -n "$DOMAIN" ]] || DOMAIN="$(printf '%s' "$rootdse_response" | api_response_attribute "dnsDomainName")"
   [[ -n "$DOMAIN" ]] || DOMAIN="$(printf '%s' "$rootdse_response" | api_response_attribute "dnsForestName")"
-  [[ -n "$DOMAIN" ]] || DOMAIN="$(printf '%s' "$rootdse_response" | api_response_attribute "dnsHostName")"
 
   [[ -n "$DOMAIN" ]] || die "$(ui_text "RootDSE response does not contain a domain or naming context. See ${LOG_FILE}" "Ответ RootDSE не содержит домен или контекст именования. Подробности записаны в ${LOG_FILE}")"
   [[ -n "$LDAP_BASE_DN" ]] || die "$(ui_text "RootDSE response does not contain defaultNamingContext, rootDomainNamingContext, or namingContexts. See ${LOG_FILE}" "Ответ RootDSE не содержит defaultNamingContext, rootDomainNamingContext или namingContexts. Подробности записаны в ${LOG_FILE}")"
@@ -77,7 +76,7 @@ discover_and_validate_domain() {
   info "$(ui_text "Domain detected: ${DOMAIN}" "Обнаружен домен: ${DOMAIN}")"
   info "$(ui_text "Detecting the controller name" "Определение имени контроллера")"
   discover_controller_fqdn "$rootdse_dns_host"
-  ok "$(ui_text "MultiDirectory controller: ${CONTROLLER_FQDN}" "Контроллер MultiDirectory: ${CONTROLLER_FQDN}")"
+  ok "$(ui_text "MULTIDIRECTORY controller: ${CONTROLLER_FQDN}" "Контроллер MULTIDIRECTORY: ${CONTROLLER_FQDN}")"
   log "Controller discovery completed"
   log "Bootstrap API host: ${API_HOST}"
   log "Pinned API endpoint: ${API_RESOLVED_IP}"
@@ -88,17 +87,15 @@ discover_and_validate_domain() {
     if controller_fqdn_resolves_to_address "$CONTROLLER_FQDN" "$API_RESOLVED_IP"; then
       log "Controller DNS verification succeeded: ${CONTROLLER_FQDN} -> ${API_RESOLVED_IP}"
     else
-      warn "$(ui_text "Controller ${CONTROLLER_FQDN} was discovered by MultiDirectory, but local DNS does not currently resolve it to ${API_RESOLVED_IP}. Continuing with the authoritative API result." "Контроллер ${CONTROLLER_FQDN} определён MultiDirectory, но локальный DNS пока не разрешает его в ${API_RESOLVED_IP}. Продолжение с авторитетным результатом API.")"
+      warn "$(ui_text "Controller ${CONTROLLER_FQDN} was discovered by MULTIDIRECTORY, but local DNS does not currently resolve it to ${API_RESOLVED_IP}. Continuing with the authoritative API result." "Контроллер ${CONTROLLER_FQDN} определён MULTIDIRECTORY, но локальный DNS пока не разрешает его в ${API_RESOLVED_IP}. Продолжение с авторитетным результатом API.")"
       log "Controller DNS verification did not confirm ${CONTROLLER_FQDN} -> ${API_RESOLVED_IP}"
     fi
   fi
 
   REALM="$(echo "$DOMAIN" | tr '[:lower:]' '[:upper:]')"
-  KDC="$CONTROLLER_FQDN"
-  KADMIN="$CONTROLLER_FQDN"
-  # MultiDirectory provisions the LDAP service principal for the domain-level
-  # LDAP endpoint (ldap/DOMAIN@REALM), while KDC/API routing remains tied to the
-  # discovered controller.  Do not derive the LDAP SPN from CONTROLLER_FQDN.
+  KDC="$DOMAIN"
+  KADMIN="$DOMAIN"
+  # MultiDirectory provisions ldap/DOMAIN@REALM for the domain-level endpoint.
   LDAP_GSSAPI_HOST="$DOMAIN"
   LDAP_SERVICE_PRINCIPAL="ldap/${LDAP_GSSAPI_HOST}@${REALM}"
   URI="ldap://${LDAP_GSSAPI_HOST}"

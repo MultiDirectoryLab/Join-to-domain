@@ -13,7 +13,7 @@ configure_domain() {
     if [[ "$DETECTED_DOMAIN_STATE" == "managed_join" ]]; then
       status_info "$(ui_text "Existing domain membership found; it will be replaced with the new domain membership" "Обнаружено членство в существующем домене; оно будет заменено членством в новом домене")"
     elif partial_without_recovery_metadata; then
-      warn "$(ui_text "An incomplete Join has no original backup; cleaning only identifiable MultiDirectory components" "У незавершённого Join нет исходной резервной копии; очищаются только однозначно определяемые компоненты MultiDirectory")"
+      warn "$(ui_text "An incomplete Join has no original backup; cleaning only identifiable MULTIDIRECTORY components" "У незавершённого Join нет исходной резервной копии; очищаются только однозначно определяемые компоненты MULTIDIRECTORY")"
       safe_leave_domain || return 1
       detect_domain_state
       [[ "$DETECTED_DOMAIN_STATE" == "not_joined" ]] || {
@@ -63,7 +63,7 @@ leave_domain_from_menu() {
   detect_domain_state
   log_recovery_state
   if partial_without_recovery_metadata; then
-    warn "$(ui_text "The original backup is unavailable; performing conservative MultiDirectory cleanup" "Исходная резервная копия недоступна; выполняется консервативная очистка компонентов MultiDirectory")"
+    warn "$(ui_text "The original backup is unavailable; performing conservative MULTIDIRECTORY cleanup" "Исходная резервная копия недоступна; выполняется консервативная очистка компонентов MULTIDIRECTORY")"
     safe_leave_domain
     return $?
   fi
@@ -85,11 +85,11 @@ renew_certificate_from_menu() {
   fi
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    info "Dry-run: renew MultiDirectory TLS certificate"
+    info "Dry-run: renew MULTIDIRECTORY TLS certificate"
     return 0
   fi
 
-  info "$(ui_text "Renewing MultiDirectory TLS certificate" "Обновление TLS-сертификата MultiDirectory")"
+  info "$(ui_text "Renewing MULTIDIRECTORY TLS certificate" "Обновление TLS-сертификата MULTIDIRECTORY")"
   MD_CALLED_FROM_INSTALL_PACKAGES=1 bash "$CONFIGURE_SCRIPT" renew-certificate < /dev/tty
 }
 
@@ -119,7 +119,7 @@ rejoin_domain() {
   detect_domain_state
   log_recovery_state
   if partial_without_recovery_metadata; then
-    warn "$(ui_text "The original backup is unavailable; recovering identifiable MultiDirectory components before Rejoin" "Исходная резервная копия недоступна; перед Rejoin восстанавливаются однозначно определяемые компоненты MultiDirectory")"
+    warn "$(ui_text "The original backup is unavailable; recovering identifiable MULTIDIRECTORY components before Rejoin" "Исходная резервная копия недоступна; перед Rejoin восстанавливаются однозначно определяемые компоненты MULTIDIRECTORY")"
     safe_leave_domain || return 1
     detect_domain_state
     [[ "$DETECTED_DOMAIN_STATE" == "not_joined" ]] || {

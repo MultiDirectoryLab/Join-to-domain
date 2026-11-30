@@ -381,7 +381,7 @@ perform_local_leave_cleanup() {
   if [[ "${MD_DOMAIN_SWITCH_ACTIVE:-0}" == "1" ]]; then
     ok "$(ui_text "Old local domain membership removed" "Локальное членство в старом домене удалено")"
   else
-    user_ok "$(ui_text "MultiDirectory leave completed" "Выход из MultiDirectory завершён")"
+    user_ok "$(ui_text "Successfully left domain ${DOMAIN}" "Выход из домена ${DOMAIN} завершён")"
     user_info "$(ui_text "System reboot is recommended" "Рекомендуется перезагрузить компьютер")"
   fi
 }
@@ -429,10 +429,10 @@ leave_domain_locally_for_switch() {
 }
 
 leave_domain() {
+  local saved_leave_domain
+
   need_root
   setup_logging
-  user_info "$(ui_text "Leaving MultiDirectory domain" "Выход из домена MultiDirectory")"
-
   load_os_release
 
   if recoverable_incomplete_join_detected; then
@@ -455,10 +455,19 @@ leave_domain() {
   fi
   ok "$(ui_text "Backup validated" "Резервная копия проверена")"
 
+  load_join_env
+  saved_leave_domain="$DOMAIN"
+  if [[ -n "$saved_leave_domain" ]]; then
+    user_info "$(ui_text "Leaving domain ${DOMAIN}" "Выход из домена ${DOMAIN}")"
+  fi
+
   info "$(ui_text "Authenticating directory administrator" "Проверка аутентификации администратора каталога")"
-  validate_leave_credentials
+  validate_leave_credentials state-loaded
   ok "$(ui_text "Directory administrator authentication succeeded" "Аутентификация администратора каталога выполнена успешно")"
 
+  if [[ -z "$saved_leave_domain" ]]; then
+    user_info "$(ui_text "Leaving domain ${DOMAIN}" "Выход из домена ${DOMAIN}")"
+  fi
   perform_authenticated_leave
 }
 

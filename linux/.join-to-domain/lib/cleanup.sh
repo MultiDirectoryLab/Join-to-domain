@@ -904,7 +904,7 @@ safe_leave_domain() {
   }
   cleanup_empty_domain_dirs
 
-  info "Safe MultiDirectory domain leave completed"
+  info "Safe MULTIDIRECTORY domain leave completed"
   info "$(ui_text "System reboot is recommended" "Рекомендуется перезагрузить компьютер")"
   cleanup_log "Final leave result: success"
   return 0

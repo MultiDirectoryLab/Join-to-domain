@@ -703,7 +703,7 @@ prompt_configure_dns() {
         ;;
       *)
         if ! dns_servers="$(normalize_dns_servers "$dns_input")"; then
-          die "Invalid MD_DNS_SERVER in environment. Example: 192.168.1.10 or 192.168.1.10,8.8.8.8,1.1.1.1"
+          die "Invalid MD_DNS_SERVER in environment. Example: 192.168.1.10 or 8.8.8.8,1.1.1.1"
         fi
 
         log "DNS input validated: $(dns_servers_csv "$dns_servers")"
@@ -722,7 +722,7 @@ prompt_configure_dns() {
     default_dns_csv="$(dns_servers_csv "$default_dns")"
   fi
 
-  tty_echo "${YELLOW}$(ui_text "Set MultiDirectory DNS servers?" "Настроить DNS-серверы MultiDirectory?")${NC}"
+  tty_echo "${YELLOW}$(ui_text "Set MULTIDIRECTORY DNS servers?" "Настроить DNS-серверы MULTIDIRECTORY?")${NC}"
   if [[ -n "$default_dns_csv" ]]; then
     tty_echo "1. $(ui_text "Yes" "Да") (${default_dns_csv})"
   else
@@ -742,7 +742,7 @@ prompt_configure_dns() {
             read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [${default_dns_csv}]:" "Введите IP-адреса DNS-серверов через запятую [${default_dns_csv}]:")"
             dns_input="${dns_input:-$default_dns_csv}"
           else
-            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [example: 192.168.1.10 or 192.168.1.10,8.8.8.8,1.1.1.1]:" "Введите IP-адреса DNS-серверов через запятую [пример: 192.168.1.10 или 192.168.1.10,8.8.8.8,1.1.1.1]:")"
+            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [example: 192.168.1.10 or 8.8.8.8,1.1.1.1]:" "Введите IP-адреса DNS-серверов через запятую [пример: 192.168.1.10 или 8.8.8.8,1.1.1.1]:")"
           fi
           if dns_servers="$(normalize_dns_servers "$dns_input")"; then
             log "DNS input validated: $(dns_servers_csv "$dns_servers")"
@@ -753,7 +753,7 @@ prompt_configure_dns() {
               warn "$(ui_text "Failed to set DNS. Please check the IP addresses and network." "Не удалось настроить DNS. Проверьте IP-адреса и сеть.")"
             fi
           else
-            warn "$(ui_text "Invalid DNS input. Example: 192.168.1.10 or 192.168.1.10,8.8.8.8,1.1.1.1" "Некорректные DNS-адреса. Пример: 192.168.1.10 или 192.168.1.10,8.8.8.8,1.1.1.1")"
+            warn "$(ui_text "Invalid DNS input. Example: 192.168.1.10 or 8.8.8.8,1.1.1.1" "Некорректные DNS-адреса. Пример: 192.168.1.10 или 8.8.8.8,1.1.1.1")"
           fi
         done
         ;;

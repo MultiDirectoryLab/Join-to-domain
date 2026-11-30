@@ -5,7 +5,7 @@ prompt_edition() {
     return 0
   fi
 
-  tty_echo "${YELLOW}$(ui_text "Select MultiDirectory edition:" "Выберите редакцию MultiDirectory:")${NC}"
+  tty_echo "${YELLOW}$(ui_text "Select MULTIDIRECTORY edition:" "Выберите редакцию MULTIDIRECTORY:")${NC}"
   tty_echo "1. Enterprise"
   tty_echo "2. Community"
 
