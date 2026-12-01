@@ -153,7 +153,7 @@ API_HOST=does-not-resolve.example
 : > "$TMP_ROOT/tty"
 prepare_service_info
 grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
-[[ "$API_HOST" == 192.168.69.146 && "$DOMAIN" == md.ru ]]
+[[ "$API_HOST" == 192.168.69.146 && "$DOMAIN" == md.ru && "$MD_DNS_SERVER" == 192.168.69.146 ]]
 [[ "$(paste -sd, "$TMP_ROOT/pin-calls")" == does-not-resolve.example,192.168.69.146 ]]
 # Saved host is also only a bootstrap hint: an obsolete DNS record can be
 # recovered by entering its IP without changing the LDAP domain identity.
@@ -161,7 +161,7 @@ grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
 unset API_HOST
 SAVED_API_HOST=old-saved.example
 prepare_service_info
-[[ "$API_HOST" == 192.168.69.146 && "$DOMAIN" == md.ru ]]
+[[ "$API_HOST" == 192.168.69.146 && "$DOMAIN" == md.ru && "$MD_DNS_SERVER" == 192.168.69.146 ]]
 [[ "$(paste -sd, "$TMP_ROOT/pin-calls")" == old-saved.example,192.168.69.146 ]]
 # An explicit IP takes priority over a saved name and asks no DNS fallback.
 : > "$TMP_ROOT/pin-calls"
@@ -187,7 +187,8 @@ prepare_service_info
   validate_utf8_input() { return 0; }
   read_tty() {
     if [[ "$1" == choice ]]; then
-      printf -v "$1" '%s' 1
+      printf 'Unexpected DNS confirmation\n' >&2
+      return 1
     else
       attempt=$((attempt + 1))
       case "$attempt" in
@@ -204,7 +205,7 @@ prepare_service_info
   md_set_resolv_first() { printf 'apply %s\n' "$1" >> "$TMP_ROOT/manual-dns"; }
   : > "$TMP_ROOT/tty"
   prompt_configure_dns MD.RU
-  [[ "$(cat "$TMP_ROOT/manual-dns")" == $'srv md.ru system\nsrv md.ru 10.0.0.1\nsrv md.ru 10.0.0.2\nsrv md.ru 10.0.0.2\napply 10.0.0.2' ]]
+  [[ "$(cat "$TMP_ROOT/manual-dns")" == $'srv md.ru 10.0.0.1\nsrv md.ru 10.0.0.2\nsrv md.ru 10.0.0.2\napply 10.0.0.2' ]]
   grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
 )
 API_HOST=unresolved.example
@@ -220,6 +221,14 @@ prompt_configure_dns() {
 select_service_api_host
 [[ "$API_HOST" == unresolved.example && "$DNS_FIXED" == 1 ]]
 [[ "$JOIN_TO_DOMAIN_ENV_KEYS" == ' EDITION MD_DNS_SERVER ' ]]
+# Explicit DNS order is independent of the API DNS field.
+(
+  MD_EXPLICIT_DNS='10.0.0.9 10.0.0.8'
+  PAYLOAD='{"domain_ldap_name":"md.ru","md_edition":"Enterprise"}'
+  select_service_dns() { return 99; }
+  load_service_info
+  [[ "$MD_DNS_SERVER" == '10.0.0.9 10.0.0.8' ]]
+)
 # Cancel does not reach certificate installation or another API request.
 pin_api_host() { return 1; }
 read_tty() { printf -v "$1" '%s' 3; }

@@ -122,7 +122,9 @@ check_domain_srv() {
 
 load_service_info() {
   local body errors http_code domain edition server selected parent curl_rc=0 line
+  local explicit=false
   local -a servers=() soa_servers=() srv_servers=()
+  [[ -z "${MD_EXPLICIT_DNS:-}" ]] || explicit=true
   log "[SERVICE_INFO] request=started api_host=${API_HOST} endpoint=${API_RESOLVED_IP:-${API_HOST}} port=443"
   body="$(mktemp "${TMPDIR:-/tmp}/md-service-info.XXXXXX")" || return 1
   errors="$(mktemp "${TMPDIR:-/tmp}/md-service-errors.XXXXXX")" || { rm -f "$body"; return 1; }
@@ -145,10 +147,11 @@ load_service_info() {
     warn "$(ui_text 'Could not retrieve MULTIDIRECTORY domain settings' 'Не удалось получить параметры домена от MULTIDIRECTORY')"
     return 1
   fi
-  if ! jq -se 'length == 1 and (.[0] | type == "object" and
+  if ! jq -se --argjson explicit "$explicit" 'length == 1 and (.[0] | type == "object" and
       (.domain_ldap_name | type == "string") and
-      (.md_edition == "Enterprise" or .md_edition == "Community") and
-      (.md_dns_servers | type == "array" and length > 0 and all(.[]; type == "string")))' "$body" >/dev/null 2>&1; then
+      (.md_edition == "Enterprise" or .md_edition == "Community")) and
+      ($explicit or (.[0].md_dns_servers |
+        type == "array" and length > 0 and all(.[]; type == "string")))' "$body" >/dev/null 2>&1; then
     rm -f "$body"
     log '[SERVICE_INFO] validation=failed reason=invalid_payload'
     warn "$(ui_text 'Invalid MULTIDIRECTORY domain settings' 'MULTIDIRECTORY вернул некорректные параметры домена')"
@@ -162,58 +165,66 @@ load_service_info() {
     warn "$(ui_text 'Invalid MULTIDIRECTORY domain name' 'MULTIDIRECTORY вернул некорректное имя домена')"
     return 1
   fi
-  mapfile -t servers < <(jq -r '.md_dns_servers | unique[]' "$body")
-  rm -f "$body"
-  for server in "${servers[@]}"; do
-    if ! valid_ipv4_address "$server"; then
-      log '[SERVICE_INFO] validation=failed reason=invalid_dns_ipv4'
-      warn "$(ui_text 'Invalid MULTIDIRECTORY DNS server address' 'MULTIDIRECTORY вернул некорректный IPv4-адрес DNS-сервера')"
-      return 1
+  if [[ -n "${MD_EXPLICIT_DNS:-}" ]]; then
+    rm -f "$body"
+    selected="$MD_EXPLICIT_DNS"
+  else
+    mapfile -t servers < <(jq -r '.md_dns_servers | unique[]' "$body")
+    rm -f "$body"
+    for server in "${servers[@]}"; do
+      if ! valid_ipv4_address "$server"; then
+        log '[SERVICE_INFO] validation=failed reason=invalid_dns_ipv4'
+        warn "$(ui_text 'Invalid MULTIDIRECTORY DNS server address' 'MULTIDIRECTORY вернул некорректный IPv4-адрес DNS-сервера')"
+        return 1
+      fi
+    done
+    log "[SERVICE_INFO] validation=ok domain=${domain} edition=${edition} dns_servers=${servers[*]}"
+    if ! selected="$(select_service_dns "$domain" "${servers[@]}")"; then
+      # GEO can report a controller FQDN. Verify its parent is a served zone;
+      # the join flow also checks the resulting domain against RootDSE.
+      parent="${domain#*.}"
+      if [[ "$parent" == "$domain" ]] || ! valid_join_domain "$parent" ||
+        ! selected="$(select_service_dns "$parent" "${servers[@]}")"; then
+        log '[SERVICE_INFO] result=failed reason=no_dns_server_validates_zone'
+        domain_dns_error
+        warn "$(ui_text 'Could not validate the MULTIDIRECTORY DNS zone; none of the discovered DNS servers passed the check. See the log for details.' 'Не удалось проверить DNS-зону MULTIDIRECTORY: ни один из обнаруженных DNS-серверов не прошёл проверку. Подробности в журнале.')"
+        return 1
+      fi
+      log "[SERVICE_INFO] reported_host=${domain} verified_zone=${parent}"
+      domain="$parent"
     fi
-  done
-  log "[SERVICE_INFO] validation=ok domain=${domain} edition=${edition} dns_servers=${servers[*]}"
-  if ! selected="$(select_service_dns "$domain" "${servers[@]}")"; then
-    # GEO can report a controller FQDN. Verify its parent is a served zone;
-    # the join flow also checks the resulting domain against RootDSE.
-    parent="${domain#*.}"
-    if [[ "$parent" == "$domain" ]] || ! valid_join_domain "$parent" ||
-      ! selected="$(select_service_dns "$parent" "${servers[@]}")"; then
-      log '[SERVICE_INFO] result=failed reason=no_dns_server_validates_zone'
+    read -r -a soa_servers <<< "$selected"
+    for server in "${soa_servers[@]}"; do
+      if check_domain_srv "$domain" "$server"; then srv_servers+=("$server"); fi
+    done
+    if (( ${#srv_servers[@]} == 0 )); then
       domain_dns_error
-      warn "$(ui_text 'Could not validate the MULTIDIRECTORY DNS zone; none of the discovered DNS servers passed the check. See the log for details.' 'Не удалось проверить DNS-зону MULTIDIRECTORY: ни один из обнаруженных DNS-серверов не прошёл проверку. Подробности в журнале.')"
       return 1
     fi
-    log "[SERVICE_INFO] reported_host=${domain} verified_zone=${parent}"
-    domain="$parent"
+    selected="${srv_servers[*]}"
   fi
-  read -r -a soa_servers <<< "$selected"
-  for server in "${soa_servers[@]}"; do
-    if check_domain_srv "$domain" "$server"; then srv_servers+=("$server"); fi
-  done
-  if (( ${#srv_servers[@]} == 0 )); then
-    domain_dns_error
-    return 1
-  fi
-  selected="${srv_servers[*]}"
   DOMAIN="$domain"
   EDITION="$edition"
   WITH_SALT=0
   [[ "$edition" != enterprise ]] || WITH_SALT=1
   MD_DNS_SERVER="$selected"
-  MD_DNS_FROM_SERVICE_INFO=1
   JOIN_TO_DOMAIN_ENV_KEYS="${JOIN_TO_DOMAIN_ENV_KEYS:-} EDITION WITH_SALT MD_DNS_SERVER "
-  log "MultiDirectory service_info: domain=${DOMAIN}; edition=${EDITION}; fastest DNS=${MD_DNS_SERVER}"
+  log "MultiDirectory service_info: domain=${DOMAIN}; edition=${EDITION}; DNS=${MD_DNS_SERVER}"
   log "[SERVICE_INFO] result=success selected_dns=${MD_DNS_SERVER}"
 }
 
 select_service_api_host() {
   local candidate="${API_HOST:-${SAVED_API_HOST:-}}" choice
+  local use_candidate_as_dns=1
+  [[ -n "${API_HOST:-}" || -z "${SAVED_API_HOST:-}" ]] || use_candidate_as_dns=0
   # Manual resolver recovery must not reuse an API-provided DNS override.
   local JOIN_TO_DOMAIN_ENV_KEYS="${JOIN_TO_DOMAIN_ENV_KEYS:-}"
   JOIN_TO_DOMAIN_ENV_KEYS="${JOIN_TO_DOMAIN_ENV_KEYS//MD_DNS_SERVER/}"
   while true; do
     if [[ -z "$candidate" ]]; then
       read_tty candidate "$(ui_text "Enter a MULTIDIRECTORY IPv4 address or domain${SAVED_API_HOST:+ [${SAVED_API_HOST}]}:" "Введите IPv4-адрес или домен MULTIDIRECTORY${SAVED_API_HOST:+ [${SAVED_API_HOST}]}:")" || return 1
+      use_candidate_as_dns=1
+      [[ -n "$candidate" ]] || use_candidate_as_dns=0
       candidate="${candidate:-${SAVED_API_HOST:-}}"
     fi
     if ! valid_api_host "$candidate"; then
@@ -223,10 +234,15 @@ select_service_api_host() {
     fi
     if pin_api_host "$candidate"; then
       API_HOST="$candidate"
+      MD_EXPLICIT_DNS="${MD_BOOTSTRAP_DNS:-}"
+      if [[ -z "$MD_EXPLICIT_DNS" && "$use_candidate_as_dns" == 1 ]] && valid_ipv4_address "$candidate"; then
+        MD_EXPLICIT_DNS="$candidate"
+      fi
       break
     fi
     domain_dns_error
     if [[ "${MD_SWITCH_PROBE:-0}" == 1 ]]; then
+      use_candidate_as_dns=1
       read_tty candidate "$(ui_text 'Enter the new controller IPv4 address:' 'Введите IPv4-адрес нового контроллера:')" || return 1
       continue
     fi
@@ -236,6 +252,8 @@ select_service_api_host() {
     read_tty choice "$(ui_text 'Select (1/2/3) [1]:' 'Выберите (1/2/3) [1]:')" || return 1
     case "${choice:-1}" in
       1)
+        use_candidate_as_dns=1
+        MD_BOOTSTRAP_DNS=""
         read_tty candidate "$(ui_text 'Enter a MULTIDIRECTORY IPv4 address or domain:' 'Введите IPv4-адрес или домен MULTIDIRECTORY:')" || return 1
         ;;
       2) prompt_configure_dns "$candidate" || return 1 ;;

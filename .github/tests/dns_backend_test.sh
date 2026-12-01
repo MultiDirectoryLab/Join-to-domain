@@ -121,7 +121,6 @@ done
 )
 (
   DOMAIN=md.lan
-  MD_DNS_FROM_SERVICE_INFO=1
   env_has_key() { [[ "$1" == MD_DNS_SERVER ]]; }
   sanitize_input() { printf '%s' "$1"; }
   validate_utf8_input() { return 0; }
@@ -139,21 +138,15 @@ done
   SYSTEM_DNS_WORKS=0
   md_set_resolv_first '192.0.2.96' "$DOMAIN" bootstrap
   [[ "$MD_BOOTSTRAP_DNS" == '192.0.2.96' ]]
-  MD_DNS_SERVER=192.0.2.96
+
+  MD_EXPLICIT_DNS="$MD_BOOTSTRAP_DNS"
   prompt_configure_dns
+  [[ "$MD_DNS_SERVER" == '192.0.2.96' ]]
   [[ "$(cat "$WORK/bootstrap-events")" == '192.0.2.96' ]]
 
-  MD_DNS_SERVER='192.0.2.96 192.0.2.163'
+  MD_EXPLICIT_DNS='192.0.2.163 192.0.2.96'
   prompt_configure_dns
-  [[ "$(cat "$WORK/bootstrap-events")" == $'192.0.2.96\n192.0.2.96 192.0.2.163' ]]
-
-  MD_BOOTSTRAP_DNS='192.0.2.163 192.0.2.96'
-  prompt_configure_dns
-  [[ "$(wc -l < "$WORK/bootstrap-events")" == 2 ]]
-
-  MD_BOOTSTRAP_DNS=192.0.2.96
-  MD_DNS_FROM_SERVICE_INFO=0
-  prompt_configure_dns
-  [[ "$(wc -l < "$WORK/bootstrap-events")" == 2 ]]
+  [[ "$MD_DNS_SERVER" == "$MD_EXPLICIT_DNS" ]]
+  [[ "$(cat "$WORK/bootstrap-events")" == $'192.0.2.96\n192.0.2.163 192.0.2.96' ]]
 )
 printf 'DNS backend, single/GEO Netplan ordering and rollback tests passed\n'

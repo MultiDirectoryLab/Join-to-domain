@@ -232,7 +232,7 @@ configure_dns_systemd_resolved() {
 
   existing="$(LC_ALL=C resolvectl dns)" || return 1
   existing="$(sed -n 's/^Global:[[:space:]]*//p' <<< "$existing")"
-  ns="$(ordered_dns_servers "$ns" "$existing")"
+  [[ -n "${2:-}" ]] || ns="$(ordered_dns_servers "$ns" "$existing")"
   mkdir -p "$resolved_dir" || return 1
   md_backup_once "$resolved_file" || return 1
 
@@ -284,7 +284,7 @@ configure_dns_networkmanager() {
     log "Saved NetworkManager DNS state for connection ${conn_uuid}"
   fi
 
-  nm_dns="$(ordered_dns_servers "$nm_dns" "$previous_dns")"
+  [[ -n "${4:-}" ]] || nm_dns="$(ordered_dns_servers "$nm_dns" "$previous_dns")"
   LC_ALL=C nmcli connection modify uuid "$conn_uuid" ipv4.dns "$nm_dns" || return 1
   LC_ALL=C nmcli device reapply "$iface" >/dev/null 2>&1 || return 1
 
@@ -358,7 +358,7 @@ configure_dns_static_resolv_conf() {
   touch /etc/resolv.conf
   tmp_file="$(mktemp /etc/resolv.conf.multidirectory.XXXXXX)"
 
-  if ! awk -v md_servers="$ns" '
+  if ! awk -v md_servers="$ns" -v replace="${2:-}" '
     BEGIN {
       count = split(md_servers, servers, /[[:space:]]+/)
       for (i = 1; i <= count; i++) {
@@ -369,7 +369,7 @@ configure_dns_static_resolv_conf() {
       }
     }
     /^[[:space:]]*nameserver[[:space:]]+/ {
-      if ($2 in md) next
+      if (replace != "" || $2 in md) next
     }
     { print }
   ' /etc/resolv.conf >"$tmp_file"; then
@@ -487,14 +487,14 @@ configure_dns_alt_etcnet() {
   tmp="$(mktemp "${file}.multidirectory.XXXXXX")" || return 1
   input=/dev/null
   [[ ! -f "$file" ]] || input="$file"
-  if ! awk -v servers="$ns" '
+  if ! awk -v servers="$ns" -v replace="${3:-}" '
     BEGIN {
       count = split(servers, values, /[[:space:]]+/)
       for (i = 1; i <= count; i++) if (values[i] != "") {
         md[values[i]] = 1; print "nameserver " values[i]
       }
     }
-    /^[[:space:]]*nameserver[[:space:]]+/ { if ($2 in md) next }
+    /^[[:space:]]*nameserver[[:space:]]+/ { if (replace != "" || $2 in md) next }
     { print }
   ' "$input" > "$tmp"; then
     rm -f "$tmp"
@@ -645,7 +645,7 @@ configure_dns_networkd() {
   local ns="$1" iface="$2" config="$3" existing file tmp
   [[ "$config" =~ ^[A-Za-z0-9_.-]+\.network$ ]] || return 1
   existing="$(LC_ALL=C resolvectl dns "$iface")" || return 1
-  ns="$(ordered_dns_servers "$ns" "${existing#*:}")"
+  [[ -n "${4:-}" ]] || ns="$(ordered_dns_servers "$ns" "${existing#*:}")"
   file="/etc/systemd/network/${config}.d/00-multidirectory-dns.conf"
   [[ ! -L "$file" ]] || return 1
   if [[ -e "$file" ]] && ! grep -Fxq '# Managed by MULTIDIRECTORY DNS' "$file"; then return 1; fi
@@ -661,13 +661,13 @@ configure_dns_networkd() {
 }
 
 apply_domain_dns() {
-  local ns="$1" iface conn_uuid mapping network_file
+  local ns="$1" mode="${2:-}" iface conn_uuid mapping network_file
   iface="$(dns_route_iface "${ns%% *}")"
 
   # ALT etcnet profiles exposed by NetworkManager may be read-only. A failed
   # etcnet update is an error, not permission to overwrite the system resolver.
   if is_altlinux && [[ -d "$(alt_dns_ifaces_dir)" ]]; then
-    configure_dns_alt_etcnet "$ns" "$iface"
+    configure_dns_alt_etcnet "$ns" "$iface" "$mode"
     return $?
   fi
 
@@ -681,7 +681,7 @@ apply_domain_dns() {
 
   conn_uuid="$(networkmanager_dns_uuid "$iface")" || :
   if [[ -n "$iface" && -n "$conn_uuid" ]]; then
-    configure_dns_networkmanager "$ns" "$iface" "$conn_uuid"
+    configure_dns_networkmanager "$ns" "$iface" "$conn_uuid" "$mode"
     return $?
   fi
 
@@ -691,14 +691,14 @@ apply_domain_dns() {
     if [[ -n "$network_file" ]]; then
       # Generated Netplan definitions must be changed through Netplan.
       [[ "${network_file##*/}" != 10-netplan-* ]] || return 1
-      configure_dns_networkd "$ns" "$iface" "${network_file##*/}"
+      configure_dns_networkd "$ns" "$iface" "${network_file##*/}" "$mode"
       return $?
     fi
   fi
 
   case "$(readlink -f /etc/resolv.conf)" in
     /run/systemd/resolve/*)
-      configure_dns_systemd_resolved "$ns"
+      configure_dns_systemd_resolved "$ns" "$mode"
       return $?
       ;;
   esac
@@ -707,18 +707,18 @@ apply_domain_dns() {
     return 1
   fi
 
-  configure_dns_static_resolv_conf "$ns"
+  configure_dns_static_resolv_conf "$ns" "$mode"
 }
 
 md_set_resolv_first() {
   local ns="$1" domain="${2:-}" mode="${3:-}" attempt
-  if [[ "$mode" != complete-bootstrap && -n "$domain" ]] && check_domain_srv "$domain"; then
+  if [[ -z "$mode" && -n "$domain" ]] && check_domain_srv "$domain"; then
     log "System DNS already resolves LDAP and Kerberos SRV for ${domain}; DNS unchanged"
     return 0
   fi
-  apply_domain_dns "$ns" || return 1
+  apply_domain_dns "$ns" "$mode" || return 1
   if [[ "$mode" == bootstrap ]]; then
-    MD_BOOTSTRAP_DNS="$(ordered_dns_servers "${MD_BOOTSTRAP_DNS:-}" "$ns")"
+    MD_BOOTSTRAP_DNS="$ns"
   fi
   if have_cmd resolvectl; then resolvectl flush-caches >/dev/null 2>&1 || true; fi
   [[ -z "$domain" ]] && return 0
@@ -801,11 +801,17 @@ prompt_configure_dns() {
   dns_domain="${dns_domain,,}"
   if [[ -n "${1:-}" ]]; then
     mode=bootstrap
-  elif [[ "${MD_DNS_FROM_SERVICE_INFO:-0}" == 1 && -n "${MD_BOOTSTRAP_DNS:-}" ]] &&
-    [[ "$(ordered_dns_servers "$MD_BOOTSTRAP_DNS" "${MD_DNS_SERVER:-}")" != "$MD_BOOTSTRAP_DNS" ]]; then
-    mode=complete-bootstrap
+  elif [[ -n "${MD_EXPLICIT_DNS:-}" ]]; then
+    MD_DNS_SERVER="$MD_EXPLICIT_DNS"
+    if [[ "$MD_DNS_SERVER" == "${MD_BOOTSTRAP_DNS:-}" ]] &&
+      { [[ -z "$dns_domain" ]] || check_domain_srv "$dns_domain"; }; then
+      return 0
+    fi
+    md_set_resolv_first "$MD_DNS_SERVER" "$dns_domain" explicit ||
+      die "$(ui_text "Failed to apply and verify DNS. Check the IP addresses and network." "Не удалось применить и проверить DNS. Проверьте IP-адреса и сеть.")"
+    return 0
   fi
-  if [[ "$mode" != complete-bootstrap && -n "$dns_domain" ]] && check_domain_srv "$dns_domain"; then
+  if [[ -z "$mode" && -n "$dns_domain" ]] && check_domain_srv "$dns_domain"; then
     log "System DNS already resolves LDAP and Kerberos SRV for ${dns_domain}; DNS unchanged"
     return 0
   fi
@@ -842,52 +848,54 @@ prompt_configure_dns() {
     default_dns_csv="$(dns_servers_csv "$default_dns")"
   fi
 
-  tty_echo "${YELLOW}$(ui_text "Set MULTIDIRECTORY DNS servers?" "Настроить DNS-серверы MULTIDIRECTORY?")${NC}"
-  if [[ -n "$default_dns_csv" ]]; then
-    tty_echo "1. $(ui_text "Yes" "Да") (${default_dns_csv})"
-  else
-    tty_echo "1. $(ui_text "Yes" "Да")"
+  if [[ "$mode" != bootstrap ]]; then
+    tty_echo "${YELLOW}$(ui_text "Set MULTIDIRECTORY DNS servers?" "Настроить DNS-серверы MULTIDIRECTORY?")${NC}"
+    if [[ -n "$default_dns_csv" ]]; then
+      tty_echo "1. $(ui_text "Yes" "Да") (${default_dns_csv})"
+    else
+      tty_echo "1. $(ui_text "Yes" "Да")"
+    fi
+    tty_echo "2. $(ui_text "No" "Нет")"
+
+    while true; do
+      read_tty choice "$(ui_text "Select (1/2) [${default_choice}]:" "Выберите (1/2) [${default_choice}]:")" || return 1
+      choice="${choice:-$default_choice}"
+      case "$choice" in
+        1) break ;;
+        2) log "DNS configuration skipped"; return 0 ;;
+        *) warn "$(ui_text "Enter 1 or 2." "Введите 1 или 2.")" ;;
+      esac
+    done
   fi
-  tty_echo "2. $(ui_text "No" "Нет")"
 
   while true; do
-    read_tty choice "$(ui_text "Select (1/2) [${default_choice}]:" "Выберите (1/2) [${default_choice}]:")" || return 1
-    choice="${choice:-$default_choice}"
-    case "$choice" in
-      1)
-        while true; do
-          dns_input=""
-          dns_servers=""
-          if [[ -n "$default_dns_csv" ]]; then
-            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [${default_dns_csv}]:" "Введите IP-адреса DNS-серверов через запятую [${default_dns_csv}]:")" || return 1
-            dns_input="${dns_input:-$default_dns_csv}"
-          else
-            read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [example: 192.168.1.10 or 8.8.8.8,1.1.1.1]:" "Введите IP-адреса DNS-серверов через запятую [пример: 192.168.1.10 или 8.8.8.8,1.1.1.1]:")" || return 1
-          fi
-          if dns_servers="$(normalize_dns_servers "$dns_input")"; then
-            if [[ -n "$dns_domain" ]]; then
-              srv_failed=0
-              read -r -a dns_servers_list <<< "$dns_servers"
-              for dns_server in "${dns_servers_list[@]}"; do
-                check_domain_srv "$dns_domain" "$dns_server" || srv_failed=1
-              done
-              if (( srv_failed )); then
-                domain_dns_error
-                continue
-              fi
-            fi
-            log "DNS input validated: $(dns_servers_csv "$dns_servers")"
-            MD_DNS_SERVER="$dns_servers"
-            md_set_resolv_first "$dns_servers" "$dns_domain" "$mode" ||
-              die "$(ui_text "Failed to apply and verify DNS. Check the IP addresses and network." "Не удалось применить и проверить DNS. Проверьте IP-адреса и сеть.")"
-            return 0
-          else
-            warn "$(ui_text "Invalid DNS input. Example: 192.168.1.10 or 8.8.8.8,1.1.1.1" "Некорректные DNS-адреса. Пример: 192.168.1.10 или 8.8.8.8,1.1.1.1")"
-          fi
+    dns_input=""
+    dns_servers=""
+    if [[ -n "$default_dns_csv" ]]; then
+      read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [${default_dns_csv}]:" "Введите IP-адреса DNS-серверов через запятую [${default_dns_csv}]:")" || return 1
+      dns_input="${dns_input:-$default_dns_csv}"
+    else
+      read_tty dns_input "$(ui_text "Enter DNS server IPs, separated by comma [example: 192.168.1.10 or 8.8.8.8,1.1.1.1]:" "Введите IP-адреса DNS-серверов через запятую [пример: 192.168.1.10 или 8.8.8.8,1.1.1.1]:")" || return 1
+    fi
+    if dns_servers="$(normalize_dns_servers "$dns_input")"; then
+      if [[ -n "$dns_domain" ]]; then
+        srv_failed=0
+        read -r -a dns_servers_list <<< "$dns_servers"
+        for dns_server in "${dns_servers_list[@]}"; do
+          check_domain_srv "$dns_domain" "$dns_server" || srv_failed=1
         done
-        ;;
-      2) log "DNS configuration skipped"; return 0 ;;
-      *) warn "$(ui_text "Enter 1 or 2." "Введите 1 или 2.")" ;;
-    esac
+        if (( srv_failed )); then
+          domain_dns_error
+          continue
+        fi
+      fi
+      log "DNS input validated: $(dns_servers_csv "$dns_servers")"
+      MD_DNS_SERVER="$dns_servers"
+      md_set_resolv_first "$dns_servers" "$dns_domain" "${mode:-explicit}" ||
+        die "$(ui_text "Failed to apply and verify DNS. Check the IP addresses and network." "Не удалось применить и проверить DNS. Проверьте IP-адреса и сеть.")"
+      return 0
+    else
+      warn "$(ui_text "Invalid DNS input. Example: 192.168.1.10 or 8.8.8.8,1.1.1.1" "Некорректные DNS-адреса. Пример: 192.168.1.10 или 8.8.8.8,1.1.1.1")"
+    fi
   done
 }
