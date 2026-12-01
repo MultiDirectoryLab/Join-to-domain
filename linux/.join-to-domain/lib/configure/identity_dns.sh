@@ -796,10 +796,10 @@ dns_servers_csv() {
 prompt_configure_dns() {
   local choice dns_input dns_servers default_dns default_choice
   local default_dns_csv
-  local dns_domain="${1:-${DOMAIN:-}}" dns_server srv_failed mode=""
+  local dns_domain="${1-${DOMAIN:-}}" dns_server srv_failed mode="${2:-}"
   local -a dns_servers_list=()
   dns_domain="${dns_domain,,}"
-  if [[ -n "${1:-}" ]]; then
+  if [[ "$mode" == bootstrap || -n "${1:-}" ]]; then
     mode=bootstrap
   elif [[ -n "${MD_EXPLICIT_DNS:-}" ]]; then
     MD_DNS_SERVER="$MD_EXPLICIT_DNS"

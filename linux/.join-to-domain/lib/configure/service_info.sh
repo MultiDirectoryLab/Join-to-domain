@@ -213,6 +213,32 @@ load_service_info() {
   log "[SERVICE_INFO] result=success selected_dns=${MD_DNS_SERVER}"
 }
 
+discover_controller_from_dns_servers() {
+  local controller domain resolver
+  local -a servers=()
+  read -r -a servers <<< "$1"
+
+  for controller in "${servers[@]}"; do
+    # This public probe only selects a candidate. The normal Join path
+    # verifies TLS and fetches the domain information again before login.
+    domain="$(curl -kfsS --noproxy '*' --connect-timeout "$API_CONNECT_TIMEOUT" \
+      --max-time "$API_MAX_TIME" "https://${controller}/api/system/service_info" 2>/dev/null |
+      jq -ser 'select(length == 1) | .[0] |
+        select(.md_edition == "Enterprise" or .md_edition == "Community") |
+        .domain_ldap_name | strings | ascii_downcase')" || continue
+    valid_join_domain "$domain" && ! valid_ipv4_address "$domain" || continue
+
+    for resolver in "${servers[@]}"; do
+      if check_domain_srv "$domain" "$resolver"; then
+        log "Discovered MultiDirectory controller ${controller} using DNS for ${domain}"
+        printf '%s\n' "$controller"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
 select_service_api_host() {
   local candidate="${API_HOST:-${SAVED_API_HOST:-}}" choice
   local use_candidate_as_dns=1
@@ -256,7 +282,15 @@ select_service_api_host() {
         MD_BOOTSTRAP_DNS=""
         read_tty candidate "$(ui_text 'Enter a MULTIDIRECTORY IPv4 address or domain:' 'Введите IPv4-адрес или домен MULTIDIRECTORY:')" || return 1
         ;;
-      2) prompt_configure_dns "$candidate" || return 1 ;;
+      2)
+        candidate=""
+        MD_BOOTSTRAP_DNS=""
+        prompt_configure_dns "" bootstrap || return 1
+        candidate="$(discover_controller_from_dns_servers "$MD_BOOTSTRAP_DNS")" || candidate=""
+        while [[ -z "$candidate" ]]; do
+          read_tty candidate "$(ui_text 'Enter a MULTIDIRECTORY IPv4 address or domain:' 'Введите IPv4-адрес или домен MULTIDIRECTORY:')" || return 1
+        done
+        ;;
       3) return 1 ;;
       *) warn "$(ui_text 'Enter 1, 2 or 3' 'Введите 1, 2 или 3')" ;;
     esac

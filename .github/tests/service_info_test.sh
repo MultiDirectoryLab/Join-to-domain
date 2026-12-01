@@ -178,8 +178,7 @@ prepare_service_info
   grep -Fxq '10.0.0.2 _ldap._tcp.md.ru.' "$TMP_ROOT/srv-calls"
   grep -Fxq '10.0.0.2 _kerberos._tcp.md.ru.' "$TMP_ROOT/srv-calls"
 )
-# Recovery by manually configuring DNS keeps the requested host and does
-# not silently apply previously discovered server overrides.
+# A DNS prompt for a known domain still validates both SRV records.
 (
   YELLOW= NC=
   attempt=0
@@ -208,19 +207,77 @@ prepare_service_info
   [[ "$(cat "$TMP_ROOT/manual-dns")" == $'srv md.ru 10.0.0.1\nsrv md.ru 10.0.0.2\nsrv md.ru 10.0.0.2\napply 10.0.0.2' ]]
   grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
 )
+(
+  DOMAIN=stale.example
+  MD_EXPLICIT_DNS=10.0.0.99
+  env_has_key() { return 1; }
+  validate_utf8_input() { return 0; }
+  read_tty() {
+    [[ "$1" == dns_input ]] || exit 90
+    printf -v "$1" '%s' '10.0.0.1,10.0.0.2'
+  }
+  check_domain_srv() { exit 91; }
+  md_set_resolv_first() {
+    [[ "$1" == '10.0.0.1 10.0.0.2' && -z "$2" && "$3" == bootstrap ]] || exit 92
+    MD_BOOTSTRAP_DNS="$1"
+  }
+  prompt_configure_dns "" bootstrap
+  [[ "$MD_BOOTSTRAP_DNS" == '10.0.0.1 10.0.0.2' ]]
+)
+(
+  API_HOST=unresolved.example
+  DOMAIN=stale.example
+  API_CONNECT_TIMEOUT=2
+  API_MAX_TIME=4
+  pin_api_host() { [[ "$1" == 10.0.0.2 ]]; }
+  read_tty() {
+    [[ "$1" == choice ]] || exit 93
+    printf -v "$1" '%s' 2
+  }
+  prompt_configure_dns() { MD_BOOTSTRAP_DNS='10.0.0.1 10.0.0.2'; }
+  curl() {
+    case "${*: -1}" in
+      https://10.0.0.1/*) return 7 ;;
+      https://10.0.0.2/*) printf '%s' '{"domain_ldap_name":"new.example","md_edition":"Enterprise"}' ;;
+      *) return 1 ;;
+    esac
+  }
+  check_domain_srv() {
+    printf '%s %s\n' "$1" "$2" >> "$TMP_ROOT/bootstrap-srv"
+    [[ "$1 $2" == 'new.example 10.0.0.2' ]]
+  }
+  select_service_api_host
+  [[ "$API_HOST" == 10.0.0.2 && "$DOMAIN" == stale.example ]]
+  [[ "$MD_EXPLICIT_DNS" == '10.0.0.1 10.0.0.2' ]]
+  [[ "$(cat "$TMP_ROOT/bootstrap-srv")" == $'new.example 10.0.0.1\nnew.example 10.0.0.2' ]]
+)
 API_HOST=unresolved.example
 DNS_FIXED=0
 JOIN_TO_DOMAIN_ENV_KEYS=' EDITION MD_DNS_SERVER '
-pin_api_host() { [[ "$DNS_FIXED" == 1 && "$1" == unresolved.example ]]; }
-read_tty() { printf -v "$1" '%s' 2; }
+pin_api_host() {
+  printf '%s\n' "$1" >> "$TMP_ROOT/pinned-hosts"
+  [[ "$DNS_FIXED" == 1 && "$1" == new.example ]]
+}
+read_tty() {
+  case "$1" in
+    choice) printf -v "$1" '%s' 2 ;;
+    candidate) printf -v "$1" '%s' new.example ;;
+    *) return 1 ;;
+  esac
+}
 prompt_configure_dns() {
-  [[ "$1" == unresolved.example ]]
+  [[ -z "$1" && "$2" == bootstrap ]]
   [[ "$JOIN_TO_DOMAIN_ENV_KEYS" != *MD_DNS_SERVER* ]]
   DNS_FIXED=1
+  MD_BOOTSTRAP_DNS='10.0.0.1 10.0.0.2'
 }
+discover_controller_from_dns_servers() { return 1; }
 select_service_api_host
-[[ "$API_HOST" == unresolved.example && "$DNS_FIXED" == 1 ]]
+[[ "$API_HOST" == new.example && "$DNS_FIXED" == 1 ]]
+[[ "$MD_EXPLICIT_DNS" == '10.0.0.1 10.0.0.2' ]]
+[[ "$(cat "$TMP_ROOT/pinned-hosts")" == $'unresolved.example\nnew.example' ]]
 [[ "$JOIN_TO_DOMAIN_ENV_KEYS" == ' EDITION MD_DNS_SERVER ' ]]
+unset MD_BOOTSTRAP_DNS
 # Explicit DNS order is independent of the API DNS field.
 (
   MD_EXPLICIT_DNS='10.0.0.9 10.0.0.8'
