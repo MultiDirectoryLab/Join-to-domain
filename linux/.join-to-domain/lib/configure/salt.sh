@@ -79,6 +79,8 @@ delete_salt_minion_key_on_leave() {
     return 0
   fi
 
+  stop_salt_minion_for_key_removal || die "Salt minion did not stop; its key was not removed"
+  log "Salt minion stopped before deleting its key on the master"
   warn "Deleting Salt key on master for minion id: ${guid}"
   api_delete_salt_minion_key "${access_token}" "${guid}"
 }
@@ -245,6 +247,24 @@ remove_conflicting_salt_identity_settings() {
 write_salt_master_config() {
   local master_file="$1"
 
+  # Use a unique controller SAN from the certificate verified for this Join.
+  local managed_master candidate aliases
+  local -a matching_masters=()
+  if [[ -r "${CURL_CA_BUNDLE:-}" && -n "${DOMAIN:-}" ]]; then
+    aliases="$(openssl x509 -in "$CURL_CA_BUNDLE" -noout -ext subjectAltName 2>/dev/null       | grep -oE 'DNS:[A-Za-z0-9.-]+' | cut -d: -f2 | sort -uf)" || aliases=""
+    while IFS= read -r candidate; do
+      candidate="${candidate,,}"
+      [[ "$candidate" == *."${DOMAIN,,}" ]] || continue
+      matching_masters+=("$candidate")
+    done <<< "$aliases"
+  fi
+  if (( ${#matching_masters[@]} == 1 )); then
+    managed_master="${matching_masters[0]}"
+    log "Using verified Salt master hostname from the DC certificate: ${managed_master}"
+    printf 'master:\n  - %s\n\nmaster_type: str\n\n' "$managed_master" > "$master_file"
+    return
+  fi
+
   {
     printf 'master: %s\n' "$SALT_MASTER"
     printf 'master_type: str\n'
@@ -274,17 +294,9 @@ prepare_salt_minion_identity() {
 
   log "Preparing Salt minion identity: ${guid}"
 
-  systemctl stop salt-minion.service 2>/dev/null || true
-  if pgrep -x salt-minion > /dev/null 2>&1; then
-    pkill -TERM -x salt-minion 2>/dev/null || true
-    sleep 2
-    if pgrep -x salt-minion > /dev/null 2>&1; then
-      warn "$(ui_text "Some salt-minion processes still remain, killing again..." "Некоторые процессы salt-minion не остановились; выполняется принудительная остановка...")"
-      pkill -KILL -x salt-minion 2>/dev/null || true
-      sleep 1
-    fi
-    log "Salt processes stopped"
-  fi
+  configure_salt_systemd_override
+  systemctl daemon-reload >> "$LOG_FILE" 2>&1 || die "Failed to load the Salt minion service override"
+  systemctl stop salt-minion.service >> "$LOG_FILE" 2>&1 || die "Failed to stop salt-minion.service"
 
   if [[ -f /etc/salt/minion_id ]]; then
     existing_minion_id="$(tr -d '\r\n' < /etc/salt/minion_id 2>/dev/null || true)"
@@ -319,9 +331,6 @@ EOF
   configure_salt_pkg_provider
   configure_salt_master_health
   configure_salt_highstate_schedule
-  configure_salt_systemd_override
-
-  systemctl daemon-reload || true
   systemctl enable salt-minion.service >/dev/null 2>&1 || true
 
   log "Salt minion identity prepared"
@@ -382,6 +391,13 @@ confirm_salt_accept_result() {
   local result_description_en="$1"
   local result_description_ru="$2"
 
+  log "Waiting for the running Salt minion to connect after ${result_description_en}"
+  if wait_for_salt_minion_master_connection 6 2; then
+    log "Salt minion connection confirmed without a restart after ${result_description_en}"
+    return 0
+  fi
+
+  log "Salt minion did not connect while waiting; restarting the service once"
   restart_salt_minion_or_die
   if wait_for_salt_minion_master_connection 10 2; then
     log "Salt minion connection confirmed after ${result_description_en}"

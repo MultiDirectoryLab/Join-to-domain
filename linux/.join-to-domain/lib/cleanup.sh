@@ -763,6 +763,11 @@ cleanup_delete_salt_key_on_leave() {
     return 0
   fi
 
+  if ! stop_salt_minion_for_key_removal; then
+    error "Salt minion did not stop; its key was not removed"
+    return 1
+  fi
+  cleanup_log "Salt minion stopped before deleting its key on the master"
   info "$(ui_text "Deleting Salt key ${minion_id} from the master" "Удаление ключа Salt ${minion_id} с мастера")"
   cleanup_log "Deleting Salt key on master for minion id: ${minion_id}"
   cleanup_delete_salt_minion_key "$minion_id"
@@ -856,7 +861,7 @@ cleanup_remote_domain_objects() {
     warn "Remote cleanup skipped"
     return 0
   }
-  cleanup_delete_salt_key_on_leave
+  cleanup_delete_salt_key_on_leave || return 1
   cleanup_disable_computer_account
   info "Remote cleanup step completed"
   return 0

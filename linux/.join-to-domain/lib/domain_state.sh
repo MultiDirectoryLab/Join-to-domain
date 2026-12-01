@@ -305,3 +305,15 @@ EOF
     esac
   done
 }
+
+stop_salt_minion_for_key_removal() {
+  local load_state active_state main_pid
+
+  load_state="$(systemctl show salt-minion.service -p LoadState --value)" || return 1
+  [[ "$load_state" != not-found ]] || return 0
+
+  systemctl stop salt-minion.service || return 1
+  active_state="$(systemctl show salt-minion.service -p ActiveState --value)" || return 1
+  main_pid="$(systemctl show salt-minion.service -p MainPID --value)" || return 1
+  [[ "$main_pid" == 0 && ( "$active_state" == inactive || "$active_state" == failed ) ]]
+}
