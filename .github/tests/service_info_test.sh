@@ -200,12 +200,13 @@ prepare_service_info
   }
   check_domain_srv() {
     printf 'srv %s %s\n' "$1" "${2:-system}" >> "$TMP_ROOT/manual-dns"
-    [[ "${2:-}" == 10.0.0.2 ]]
+    [[ "${2:-system}" == 10.0.0.2 || "${2:-system}" == system ]]
   }
-  md_set_resolv_first() { printf 'apply %s\n' "$1" >> "$TMP_ROOT/manual-dns"; }
+  apply_domain_dns() { printf 'apply %s\n' "$1" >> "$TMP_ROOT/manual-dns"; }
+  have_cmd() { return 1; }
   : > "$TMP_ROOT/tty"
   prompt_configure_dns MD.RU
-  [[ "$(cat "$TMP_ROOT/manual-dns")" == $'srv md.ru 10.0.0.1\nsrv md.ru 10.0.0.2\nsrv md.ru 10.0.0.2\napply 10.0.0.2' ]]
+  [[ "$(cat "$TMP_ROOT/manual-dns")" == $'srv md.ru 10.0.0.1\nsrv md.ru 10.0.0.2\napply 10.0.0.2\nsrv md.ru system' ]]
   grep -Fq $'\033[0;31mThe domain is not responding' "$TMP_ROOT/tty"
 )
 API_HOST=unresolved.example
