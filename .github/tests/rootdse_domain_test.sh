@@ -42,4 +42,13 @@ if (validate_leave_credentials service-ready) 2>/dev/null; then
   printf 'Leave accepted a different domain\n' >&2
   exit 1
 fi
+
+api_auth_cookie() { return 1; }
+ui_text() { printf '%s' "$2"; }
+set +e
+auth_error="$(set -e; validate_leave_credentials service-ready 2>&1)"
+auth_status=$?
+set -e
+[[ "$auth_status" -eq 1 ]]
+[[ "$auth_error" == 'Ошибка аутентификации. Проверьте логин и пароль.' ]]
 printf 'RootDSE domain regression tests passed\n'

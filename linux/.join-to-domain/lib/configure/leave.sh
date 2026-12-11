@@ -23,7 +23,7 @@ load_join_env() {
   if [[ -n "${SAVED_API_HOST:-}" ]]; then
     log "Saved API host: ${SAVED_API_HOST}"
   else
-    warn "Saved API host is unavailable; asking interactively"
+    warn "Saved API host is unavailable"
   fi
 }
 
@@ -57,8 +57,10 @@ validate_leave_credentials() {
   fi
 
   log "Authenticating domain administrator"
-  leave_token="$(api_auth_cookie "$leave_login" "$leave_password")"
-  [[ -n "$leave_token" ]] || die "Failed to authenticate domain administrator"
+  if ! leave_token="$(api_auth_cookie "$leave_login" "$leave_password")" || [[ -z "$leave_token" ]]; then
+    unset leave_password
+    die "$(ui_text "Authentication failed. Please check login and password." "Ошибка аутентификации. Проверьте логин и пароль.")"
+  fi
 
   log "Detecting domain via RootDSE"
   detected_domain="$(api_rootdse_domain "$leave_token")"
@@ -403,7 +405,11 @@ perform_local_leave_cleanup() {
   if [[ "${MD_DOMAIN_SWITCH_ACTIVE:-0}" == "1" ]]; then
     ok "$(ui_text "Old local domain membership removed" "Локальное членство в старом домене удалено")"
   else
-    user_ok "$(ui_text "Successfully left domain ${DOMAIN}" "Выход из домена ${DOMAIN} завершён")"
+    if [[ "${1:-}" == offline ]]; then
+      user_ok "$(ui_text "Local domain leave completed" "Локальный выход из домена завершён")"
+    else
+      user_ok "$(ui_text "Successfully left domain ${DOMAIN}" "Выход из домена ${DOMAIN} завершён")"
+    fi
     user_info "$(ui_text "System reboot is recommended" "Рекомендуется перезагрузить компьютер")"
   fi
 }
@@ -450,6 +456,38 @@ leave_domain_locally_for_switch() {
   perform_local_leave_cleanup
 }
 
+probe_leave_domain_api() {
+  local status
+
+  valid_api_host "$API_HOST" && pin_api_host "$API_HOST" || return 1
+  # This read-only probe sends no credentials. TLS trust is verified separately
+  # before authentication. An available POST-only auth route can return 405.
+  status="$(curl -ksS "${API_CURL_RESOLVE[@]}" --connect-timeout "$API_CONNECT_TIMEOUT" \
+    --max-time "$API_CONNECT_TIMEOUT" -o /dev/null -w '%{http_code}' \
+    "https://${API_HOST}/api/auth/" 2>>"$LOG_FILE")" || return 1
+  log "Leave API probe: host=${API_HOST}; HTTP ${status}"
+  case "$status" in
+    2[0-9][0-9]|401|403|405|422) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+confirm_offline_leave() {
+  local choice
+
+  warn "$(ui_text "The domain server is unavailable (${API_HOST:-unknown})." "Сервер домена недоступен (${API_HOST:-адрес неизвестен}).")"
+  user_info "$(ui_text "Local leave restores the pre-join configuration. The computer account and any Salt key remain on the server." "Локальный выход восстановит настройки до присоединения. Учётная запись компьютера и ключ Salt, если они есть, останутся на сервере.")"
+  while true; do
+    choice=""
+    read_tty choice "$(ui_text "Leave the domain locally? 1) Yes  2) Cancel [2]:" "Выйти из домена локально? 1) Да  2) Отмена [2]:")" || return 1
+    case "$choice" in
+      1) return 0 ;;
+      2|"") return 1 ;;
+      *) warn "$(ui_text "Enter 1 or 2" "Введите 1 или 2")" ;;
+    esac
+  done
+}
+
 leave_domain() {
   local saved_leave_domain
 
@@ -479,12 +517,25 @@ leave_domain() {
 
   load_join_env
   saved_leave_domain="$DOMAIN"
+  API_HOST="${API_HOST:-$DOMAIN}"
   if [[ -n "$saved_leave_domain" ]]; then
     user_info "$(ui_text "Leaving domain ${DOMAIN}" "Выход из домена ${DOMAIN}")"
   fi
 
+  info "$(ui_text "Checking domain server availability" "Проверка доступности сервера домена")"
+  if ! probe_leave_domain_api; then
+    log "Leave API probe failed: host=${API_HOST:-unknown}"
+    if confirm_offline_leave; then
+      perform_local_leave_cleanup offline
+    else
+      user_info "$(ui_text "Domain leave cancelled" "Выход из домена отменён")"
+    fi
+    return
+  fi
+
+  install_md_server_certificate
   info "$(ui_text "Authenticating directory administrator" "Проверка аутентификации администратора каталога")"
-  validate_leave_credentials state-loaded
+  validate_leave_credentials service-ready
   ok "$(ui_text "Directory administrator authentication succeeded" "Аутентификация администратора каталога выполнена успешно")"
 
   if [[ -z "$saved_leave_domain" ]]; then
