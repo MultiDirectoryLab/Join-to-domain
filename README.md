@@ -1,5 +1,7 @@
 # Join-to-domain для MultiDirectory
 
+[Python-клиент mdjoin](PYTHON.md) доступен для стендовых испытаний. Ниже описана рабочая Bash-версия.
+
 Интерактивный Bash-скрипт для подключения Linux-компьютера к домену MultiDirectory (MD), повторного присоединения, безопасного выхода из домена и обслуживания установленной конфигурации.
 
 Документация по вводу компьютера в доменное пространство также доступна на [сайте MultiDirectory](https://multidirectory.ru/docs/vvod-v-domennoe-prostranstvo/).

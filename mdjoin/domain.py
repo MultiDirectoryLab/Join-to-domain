@@ -1,0 +1,175 @@
+"""Native lifecycle for new installations. Do not mix backup formats."""
+
+import shutil
+from datetime import datetime, timezone
+from getpass import getpass
+
+from . import config, pam, salt
+from .api import Client
+from .dns import DNS, valid_hostname
+from .packages import Packages
+from .state import parse, status
+from .transaction import (
+    disable_sockets,
+    generations,
+    track_sssd_cache,
+    transaction,
+    unwind,
+)
+
+
+def authenticate(client):
+    username = input("Логин администратора: ").strip()
+    if not username:
+        raise ValueError("Empty username")
+    client.login(username, getpass("Пароль: "))
+
+
+def serialize(fields):
+    lines = []
+    for key, value in fields.items():
+        if any(c in value for c in '\n\r\x00`$"'):
+            raise ValueError("Invalid state field " + key)
+        lines.append(f'{key}="{value}"')
+    return "\n".join(lines) + "\n"
+
+
+def saved(ctx):
+    state = ctx.root / "etc/MultiDirectory/state/join.env"
+    if not generations(ctx) or status(ctx)["state"] != "recorded":
+        raise RuntimeError("No complete native membership")
+    return parse(state.read_text())
+
+
+def connect(ctx, action, server):
+    state = ctx.root / "etc/MultiDirectory/state/join.env"
+    previous = saved(ctx) if action == "rejoin" and generations(ctx) else {}
+    if not previous:
+        if generations(ctx) or status(ctx)["state"] != "no_record":
+            raise RuntimeError("Existing domain state. Use its original backend.")
+        for path in (
+            "etc/krb5.keytab",
+            "etc/sssd/sssd.conf",
+            "etc/MultiDirectory/state/original-backup",
+        ):
+            if (ctx.root / path).exists():
+                raise RuntimeError("Existing configuration: " + path)
+    config.preflight(ctx)
+    missing = Packages(ctx).missing()
+    if missing:
+        raise RuntimeError("Missing: " + ", ".join(missing))
+    host = server or previous.get("API_HOST") or input("MultiDirectory: ").strip()
+    client = Client(ctx, host)
+    dns = DNS(ctx)
+    with transaction(ctx):
+        client.install_certificate()
+        info = client.service_info([client.ip] if client.host == client.ip else None)
+        if not info:
+            raise RuntimeError("Legacy server requires compatibility mode")
+        domain = info["domain_ldap_name"]
+        edition = info["md_edition"]
+        enterprise = edition == "enterprise"
+        if previous and (
+            domain != previous["DOMAIN"] or edition != previous["EDITION"]
+        ):
+            raise RuntimeError("Domain or edition differs from saved membership")
+        if enterprise and not all(
+            shutil.which(x) for x in ("salt-minion", "salt-call")
+        ):
+            raise RuntimeError("Install Salt first")
+        servers = dns.prompt(info["md_dns_servers"], domain)
+        authenticate(client)
+        if client.domain() != domain or not dns.check_srv(domain):
+            raise RuntimeError("RootDSE or DNS mismatch")
+        controller = client.controller(
+            client.ip, domain, previous.get("CONTROLLER_FQDN")
+        )
+        if not controller:
+            raise RuntimeError("Controller lookup failed")
+        name = previous.get("HOSTNAME") or dns.prompt_hostname(domain)
+        if not valid_hostname(name):
+            raise ValueError("Invalid hostname")
+        fqdn = name + "." + domain
+        base = ",".join("dc=" + part for part in domain.split("."))
+        ctx.log("Checking computer account and requesting keytab")
+        dn = client.ensure_computer(name, domain)
+        keytab = client.keytab(
+            ["host/" + name, "host/" + fqdn], edition, domain.upper()
+        )
+        (ctx.backup_dir / "configured").touch()
+        if not previous:
+            track_sssd_cache(ctx, domain)
+        config.configure(ctx, name, domain, servers or info["md_dns_servers"], keytab)
+        ctx.log("Kerberos and LDAP checks passed")
+        disable_sockets(ctx)
+        pam.configure(ctx)
+        if enterprise:
+            (ctx.backup_dir / "salt").touch()
+        guid = salt.configure(ctx, client, name, domain, dn) if enterprise else ""
+        ctx.log("Starting SSSD")
+        ctx.run(["systemctl", "daemon-reload"])
+        ctx.run(["systemctl", "enable", "sssd.service"])
+        ctx.run(["systemctl", "restart", "sssd.service"])
+        ctx.run(["systemctl", "is-active", "--quiet", "sssd.service"])
+        if shutil.which("sshd"):
+            ctx.run(["sshd", "-t"])
+            for unit in ("sshd.service", "ssh.service"):
+                if not ctx.run(
+                    ["systemctl", "is-active", "--quiet", unit], check=False
+                ).returncode:
+                    ctx.run(["systemctl", "reload-or-restart", unit])
+                    break
+        fields = {
+            "DOMAIN": domain,
+            "REALM": domain.upper(),
+            "LDAP_BASE_DN": base,
+            "HOSTNAME": name,
+            "FQDN": fqdn,
+            "API_HOST": client.host,
+            "CONTROLLER_FQDN": controller,
+            "DNS_SERVERS": " ".join(servers or info["md_dns_servers"]),
+            "EDITION": edition,
+            "WITH_SALT": str(int(enterprise)),
+            "LDAP_COMPUTER_OU": "cn=computers," + base,
+            "COMPUTER_DN": dn,
+            "SALT_MASTER": client.ip if enterprise else "",
+            "SALT_MINION_ID": guid,
+            "BACKUP_DIR": previous.get("BACKUP_DIR", str(ctx.backup_dir)),
+            "JOINED_AT": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ctx.write(state, serialize(fields))
+    ctx.log("Joined " + domain)
+
+
+def leave(ctx, offline=False):
+    fields = saved(ctx)
+    if offline:
+        if (
+            input("Только локальный выход без изменения сервера. Введите LEAVE: ")
+            != "LEAVE"
+        ):
+            raise RuntimeError("Cancelled")
+    else:
+        client = Client(ctx, fields["API_HOST"])
+        client.install_certificate(probe=True)
+        authenticate(client)
+        if client.domain() != fields["DOMAIN"]:
+            raise RuntimeError("Domain mismatch")
+        if fields.get("SALT_MINION_ID"):
+            ctx.run(["systemctl", "stop", "salt-minion.service"])
+            try:
+                client.salt_delete(fields["SALT_MINION_ID"])
+            except BaseException:
+                ctx.run(["systemctl", "start", "salt-minion.service"], check=False)
+                raise
+        client.set_enabled(
+            fields["HOSTNAME"], fields["DOMAIN"], False, fields["COMPUTER_DN"]
+        )
+    unwind(ctx)
+
+
+def renew(ctx):
+    fields = saved(ctx)
+    with transaction(ctx):
+        Client(ctx, fields["API_HOST"]).install_certificate()

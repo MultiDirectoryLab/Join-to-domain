@@ -1,0 +1,129 @@
+import io
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mdjoin import compat, domain, transaction
+from mdjoin.__main__ import MENU, main
+from mdjoin.runtime import Context
+from mdjoin.state import parse, status
+
+
+class Local(Context):
+    def run(self, args, **kwargs):
+        if args[0] == "cp":
+            return super().run(args, **kwargs)
+        if args[0] == "systemctl":
+            return subprocess.CompletedProcess(
+                args, 0, "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\n"
+            )
+        raise AssertionError(args)
+
+
+class Lifecycle(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ctx = Local(Path(tmp.name))
+        self.path = self.ctx.root / "etc/krb5.conf"
+        self.path.parent.mkdir()
+        self.path.write_text("before")
+
+    def test_abort(self):
+        link = self.path.parent / "link"
+        link.symlink_to(self.path)
+        with self.assertRaises(KeyboardInterrupt), transaction.transaction(self.ctx):
+            self.ctx.write(link, "new")
+            self.ctx.write(self.path, "after")
+            self.ctx.write(self.path, "twice")
+            raise KeyboardInterrupt
+        self.assertEqual(self.path.read_text(), "before")
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(transaction.generations(self.ctx))
+
+    def test_resume(self):
+        with transaction.transaction(self.ctx):
+            self.ctx.write(self.path, "new")
+        base = transaction.folder(self.ctx)
+        (base / "pending").write_text(self.ctx.backup_dir.name)
+        (base / "index.json").write_text("[]")
+        self.assertEqual(status(self.ctx)["state"], "interrupted")
+        transaction.recover(Local(self.ctx.root))
+        self.assertEqual(self.path.read_text(), "before")
+
+    def test_legacy(self):
+        data = parse('export DOMAIN="example.org"\nDOMAIN=wrong\nHOSTNAME=pc\n')
+        self.assertEqual(data["DOMAIN"], "example.org")
+        state = self.ctx.root / "etc/MultiDirectory/state/join.env"
+        state.parent.mkdir(parents=True)
+        state.write_text(domain.serialize(dict(data, PASSWORD="ignored")))
+        self.assertNotIn("password", status(self.ctx))
+        with self.assertRaises(RuntimeError):
+            domain.connect(self.ctx, "join", None)
+
+    @patch("mdjoin.domain.authenticate")
+    @patch("mdjoin.domain.pam.configure")
+    @patch("mdjoin.domain.config.preflight")
+    @patch("mdjoin.domain.config.configure")
+    @patch("mdjoin.domain.Packages")
+    @patch("mdjoin.domain.DNS")
+    @patch("mdjoin.domain.Client")
+    def test_join_rejoin_leave(self, api, dns, packages, configure, *_):
+        packages.return_value.missing.return_value = []
+        client = api.return_value
+        client.host = client.ip = "192.0.2.1"
+        client.domain.return_value = "example.org"
+        client.controller.return_value = "dc.example.org"
+        client.ensure_computer.return_value = "cn=pc,cn=computers,dc=example,dc=org"
+        client.service_info.return_value = {
+            "domain_ldap_name": "example.org",
+            "md_edition": "community",
+            "md_dns_servers": [client.ip],
+        }
+        dns.return_value.prompt_hostname.return_value = "pc"
+        dns.return_value.prompt.return_value = []
+        configure.side_effect = lambda ctx, *a: ctx.write(self.path, "joined")
+        domain.connect(self.ctx, "join", client.host)
+        self.assertEqual(status(self.ctx)["domain"], "example.org")
+        client.service_info.return_value["md_edition"] = "enterprise"
+        with self.assertRaises(RuntimeError):
+            domain.connect(self.ctx, "rejoin", None)
+        self.assertEqual(self.path.read_text(), "joined")
+        client.service_info.return_value["md_edition"] = "community"
+        domain.connect(self.ctx, "rejoin", None)
+        domain.renew(self.ctx)
+        self.assertEqual(len(transaction.generations(self.ctx)), 3)
+        with patch.object(transaction, "restore", wraps=transaction.restore) as restore:
+            domain.leave(self.ctx)
+            self.assertEqual(
+                [call.kwargs["resume"] for call in restore.call_args_list],
+                [False, False, True],
+            )
+        client.set_enabled.assert_called_once()
+        self.assertEqual(self.path.read_text(), "before")
+        self.assertEqual(status(self.ctx)["state"], "no_record")
+
+    @patch("sys.stdout", new_callable=io.StringIO)
+    @patch("subprocess.call")
+    @patch("subprocess.run")
+    def test_dry(self, run, call, out):
+        for action in MENU:
+            with patch("mdjoin.__main__.Packages"):
+                self.assertEqual(main([action, "--dry-run", "--native"]), 0)
+        run.assert_not_called()
+        call.assert_not_called()
+
+    def test_adapter(self):
+        # Exercise the actual Bash module loader with a harmless replacement.
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "lib"
+            lib.mkdir()
+            (lib / "main.sh").write_text(
+                'setup_logging() { :; }\nrun_configure_flow() { test "$API_HOST" = example.org && return 17; }\n'
+            )
+            with patch.object(compat, "BASE", Path(tmp)):
+                self.assertEqual(
+                    compat.execute(self.ctx, "join", "ru", "example.org"), 17
+                )
