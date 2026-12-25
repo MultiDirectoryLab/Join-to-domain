@@ -15,7 +15,7 @@ class Local(Context):
     def run(self, args, **kwargs):
         if args[0] == "cp":
             return super().run(args, **kwargs)
-        if args[0] == "systemctl":
+        if args[0] in ("systemctl", "sshd"):
             return subprocess.CompletedProcess(
                 args, 0, "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\n"
             )
