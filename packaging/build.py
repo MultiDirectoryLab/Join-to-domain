@@ -23,7 +23,8 @@ def stage(tree, kind):
     target.mkdir(parents=True)
     for folder in ("mdjoin", "linux/.join-to-domain/files"):
         ignore = shutil.ignore_patterns(
-            "__pycache__", "*.pyc", "*.rpm" if kind == "deb" else "*.deb"
+            "__pycache__", "*.pyc", "md-gpupdate", "accountsservice",
+            "*.rpm" if kind == "deb" else "*.deb"
         )
         shutil.copytree(ROOT / folder, target / folder, ignore=ignore)
     shutil.copyfile(ROOT / "LICENSE", target / "LICENSE")
