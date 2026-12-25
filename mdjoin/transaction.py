@@ -185,6 +185,7 @@ def transaction(ctx):
         yield
         atomic(base / "index.json", json.dumps(entries + [directory.name]))
     except BaseException:
+        ctx.phase("rollback")
         ctx.log("Restoring local state. Remote changes may remain.")
         recover(ctx)
         raise

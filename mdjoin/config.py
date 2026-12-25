@@ -66,8 +66,11 @@ def _authenticate(ctx, principal, keyfile, domain, base):
             KRB5_CONFIG=str(ctx.root / "etc/krb5.conf"),
             LDAPCONF=str(ldap),
         )
+        ctx.phase("kerberos.kinit")
         ctx.run(["kinit", "-k", "-t", str(keyfile), principal], env=env, timeout=30)
+        ctx.phase("kerberos.kvno")
         ctx.run(["kvno", f"ldap/{domain}@{domain.upper()}"], env=env, timeout=30)
+        ctx.phase("ldap.gssapi")
         ctx.run(
             [
                 "ldapwhoami",
@@ -125,6 +128,7 @@ def configure(ctx, hostname, domain, servers, keytab):
     principal = _principal(listing, hostname, domain)
     _authenticate(ctx, principal, keyfile, domain, base)
 
+    ctx.phase("sssd.config")
     values["LDAP_SASL_AUTHID"] = principal
     platform = Packages(ctx)
     switch = etc / "parsec/mswitch.conf"
@@ -142,10 +146,12 @@ def configure(ctx, hostname, domain, servers, keytab):
     (sssd / "conf.d").mkdir(mode=0o700, exist_ok=True)
     ctx.write(sssd / "sssd.conf", config, 0o600)
     if shutil.which("sssctl"):
+        ctx.phase("sssd.check")
         ctx.run(["sssctl", "config-check"], timeout=30)
     else:
         ctx.log("sssctl unavailable; SSSD config-check skipped")
 
+    ctx.phase("login.config")
     if platform.detect() == "astra" and platform.release.get("VARIANT_ID") == "se":
         route_diagnostics(ctx)
     if parsec:

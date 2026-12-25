@@ -5,6 +5,8 @@ import shlex
 import shutil
 import tempfile
 
+from .service import defer_start
+
 BASE = ["ca-certificates", "openssl", "curl", "jq", "file", "sudo"]
 DEB = [
     "ldap-utils",
@@ -284,7 +286,11 @@ class Packages:
         env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
         try:
             if pm == "apt-get":
+                self.ctx.phase("packages.index")
+                self.ctx.progress("Обновление индекса пакетов…", "Updating package index...")
                 self.run([pm, "update"], check=self.deb or self.alt, env=env)
+            self.ctx.phase("packages.base")
+            self.ctx.progress("Установка зависимостей…", "Installing dependencies...")
             self.run([pm, "install", "-y"] + packages, env=env)
             if pm != "apt-get":
                 self.run([pm, "install", "-y", "authselect"], check=False)
@@ -292,8 +298,15 @@ class Packages:
                 for name in packages:
                     self.run(["rpm", "-q", name])
             if salt:
-                self._install_local(pm)
+                self.ctx.phase("packages.salt")
+                self.ctx.progress("Установка Salt Minion…", "Installing Salt Minion...")
+                if not self._has_unit() and not shutil.which("salt-minion"):
+                    with defer_start(self.ctx):
+                        self._install_local(pm)
+                else:
+                    self._install_local(pm)
         finally:
+            self.ctx.phase("packages.verify")
             # Preserve ownership on retries and record partial installs.
             after = self._snapshot("packages-after.list")
             added = after - before

@@ -554,23 +554,30 @@ class Client:
 
     def salt_accept(self, guid, connected=None):
         guid = str(UUID(guid))
-        for attempt in range(1, 9):
+        deadline = time.monotonic() + 40
+        for attempt in range(40):
+            if time.monotonic() >= deadline:
+                break
+            if attempt:
+                time.sleep(1)
             try:
                 status, _, body = self._request(
                     "/salt/minion", "POST", {"id": guid}, timeout=10, allowed=(400,)
                 )
-                if status == 200 or b"minion already exists" in body.lower():
-                    if connected is None or connected():
-                        return
-                    raise RuntimeError("Salt key accepted but minion disconnected")
-                if attempt % 3 == 0 and b"unable to accept minion" in body.lower():
-                    self.ctx.run(["systemctl", "restart", "salt-minion"])
-                    time.sleep(8)
             except socket.timeout:
-                self.ctx.log("Salt API timeout, checking master connection")
+                self.ctx.log("Salt API timeout")
                 if connected and connected():
                     return
+                continue
             except ApiError as exc:
-                self.ctx.log(str(exc))
-            time.sleep(3)
-        raise RuntimeError("Failed to accept Salt minion key")
+                if exc.status < 500 and exc.status != 429:
+                    raise
+                continue
+            if status == 200 or b"minion already exists" in body.lower():
+                if connected is None or connected():
+                    return
+                raise RuntimeError(
+                    "Salt connection not confirmed. Check accepted, pending and denied "
+                    "keys for " + guid + " on the master before retrying."
+                )
+        raise RuntimeError("Salt enrollment timed out for " + guid)

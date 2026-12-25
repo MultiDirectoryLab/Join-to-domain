@@ -19,10 +19,13 @@ from .transaction import (
 
 
 def authenticate(client):
+    client.ctx.phase("credentials.input")
     username = input("Логин администратора: ").strip()
     if not username:
         raise ValueError("Empty username")
-    client.login(username, getpass("Пароль: "))
+    password = getpass("Пароль: ")
+    client.ctx.phase("auth.login")
+    client.login(username, password)
 
 
 def serialize(fields):
@@ -125,9 +128,12 @@ def connect(ctx, action, server):
     if switch:
         client = switch[0]
     else:
+        ctx.phase("server.input")
         host = server or previous.get("API_HOST") or input("MultiDirectory: ").strip()
+        ctx.phase("server.resolve")
         client = Client(ctx, host)
     dns = DNS(ctx)
+    ctx.phase("transaction.snapshot")
     with transaction(ctx):
         if switch:
             client.install_certificate(expected=client.certificate)
@@ -135,7 +141,9 @@ def connect(ctx, action, server):
             info = {"domain_ldap_name": verified_domain, "md_edition": verified_edition,
                     "md_dns_servers": verified_servers}
         else:
+            ctx.phase("tls")
             client.install_certificate()
+            ctx.phase("service.info")
             info = client.service_info([client.ip] if client.host == client.ip else None)
         if info is None:
             edition = previous.get("EDITION") or select_edition()
@@ -156,41 +164,53 @@ def connect(ctx, action, server):
         ):
             raise RuntimeError("Install Salt first")
         if "domain_ldap_name" in info:
+            ctx.phase("dns.setup")
             servers = dns.prompt(info["md_dns_servers"], domain)
             if not switch:
                 authenticate(client)
+        ctx.phase("domain.srv")
         if client.domain() != domain or not dns.check_srv(domain):
             raise RuntimeError("RootDSE or DNS mismatch")
+        ctx.phase("controller.lookup")
         controller = switch[4] if switch else client.controller(
             client.ip, domain, previous.get("CONTROLLER_FQDN")
         )
         if not controller:
             raise RuntimeError("Controller lookup failed")
+        ctx.phase("hostname")
         name = dns.hostname(switch[5], domain) if switch else (previous.get("HOSTNAME") or dns.prompt_hostname(domain))
         if not valid_hostname(name):
             raise ValueError("Invalid hostname")
         fqdn = name + "." + domain
         base = ",".join("dc=" + part for part in domain.split("."))
         ctx.log("Checking computer account and requesting keytab")
+        ctx.phase("computer.account")
         dn = client.ensure_computer(name, domain)
+        ctx.phase("keytab.request")
         keytab = client.keytab(
             ["host/" + name, "host/" + fqdn], edition, domain.upper()
         )
+        ctx.phase("cache.snapshot")
         (ctx.backup_dir / "configured").touch()
         if not previous:
             track_sssd_cache(ctx, domain)
+        ctx.phase("kerberos.config")
         config.configure(ctx, name, domain, servers or info["md_dns_servers"], keytab)
         ctx.log("Kerberos and LDAP checks passed")
+        ctx.phase("sssd.sockets")
         disable_sockets(ctx)
+        ctx.phase("pam.nss")
         pam.configure(ctx)
         if enterprise:
             (ctx.backup_dir / "salt").touch()
         guid = salt.configure(ctx, client, name, domain, dn) if enterprise else ""
+        ctx.phase("sssd.start")
         ctx.log("Starting SSSD")
         ctx.run(["systemctl", "daemon-reload"])
         ctx.run(["systemctl", "enable", "sssd.service"])
         ctx.run(["systemctl", "restart", "sssd.service"])
         ctx.run(["systemctl", "is-active", "--quiet", "sssd.service"])
+        ctx.phase("ssh")
         if shutil.which("sshd"):
             ctx.run(["sshd", "-t"])
             for unit in ("sshd.service", "ssh.service"):
@@ -199,6 +219,7 @@ def connect(ctx, action, server):
                 ).returncode:
                     ctx.run(["systemctl", "reload-or-restart", unit])
                     break
+        ctx.phase("state.save")
         fields = {
             "DOMAIN": domain,
             "REALM": domain.upper(),
@@ -219,6 +240,7 @@ def connect(ctx, action, server):
         }
         state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         ctx.write(state, serialize(fields))
+    ctx.phase("finish")
     ctx.log("Joined " + domain)
 
 

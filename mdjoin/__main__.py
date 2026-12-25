@@ -60,6 +60,8 @@ def menu(lang):
 
 def execute(args, action, lang):
     ctx = Context(dry_run=args.dry_run, debug=args.debug)
+    ctx.lang = lang
+    ctx.profile = getattr(args, "profile", False)
     if action == "status":
         report = status(ctx)
         if args.json:
@@ -76,7 +78,10 @@ def execute(args, action, lang):
         return 0
     if action == "diagnose":
         missing = Packages(ctx).missing()
-        print("Missing:", ", ".join(missing) or "-")
+        if lang == "ru":
+            print("Не хватает пакетов или команд: " + ", ".join(missing) if missing else "Зависимости найдены.")
+        else:
+            print("Missing:", ", ".join(missing) or "-")
         domain = status(ctx).get("domain")
         dns_ok = not domain or (DOMAIN.fullmatch(domain) and DNS(ctx).check_srv(domain))
         if args.server and "dig" not in missing:
@@ -94,11 +99,15 @@ def execute(args, action, lang):
         syslog.openlog("mdjoin")
         syslog.syslog("start " + action)
         ctx.journal = True
+        ctx.phase("preflight")
+        code = 1
         try:
             code = change(ctx, args, action, lang)
         except BaseException as error:
             syslog.syslog(syslog.LOG_ERR, action + " failed: " + type(error).__name__)
             raise
+        finally:
+            ctx.report(action, code == 0)
         syslog.syslog(action + " exit " + str(code))
         return code
 
@@ -114,6 +123,7 @@ def change(ctx, args, action, lang):
         raise RuntimeError("Run mdjoin recover first")
     if action == "install":
         Packages(ctx).install(args.edition)
+        ctx.progress("Пакеты установлены. Можно войти в домен.", "Packages installed. Ready to join.")
         return 0
     if action == "remove-packages":
         Packages(ctx).remove()
@@ -155,6 +165,7 @@ def main(argv=None):
     parser.add_argument("--edition", choices=["community", "enterprise"])
     parser.add_argument("--native", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--profile", action="store_true", help="Print stage timings in milliseconds to stderr")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -171,6 +182,7 @@ def main(argv=None):
     if args.edition and args.action != "install":
         parser.error("--edition requires install")
     actions = [(args.action, args.lang or "ru")] if args.action else menu(args.lang)
+    code = 0
     try:
         for action, lang in actions:
             try:
@@ -183,13 +195,27 @@ def main(argv=None):
                 HTTPException,
                 subprocess.SubprocessError,
             ) as error:
-                print(str(error), file=sys.stderr)
+                message = str(error)
+                if message.startswith("Missing: ") and action == "join" and not args.action:
+                    print(("Не хватает пакетов или команд: " if lang == "ru" else "Missing: ") + message[9:])
+                    prompt = ("Установить пакеты? 1. Да  2. Нет [2] " if lang == "ru"
+                              else "Install packages? 1. Yes  2. No [2] ")
+                    code = 1
+                    if input(prompt).strip() == "1":
+                        try:
+                            code = execute(args, "install", lang)
+                        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                            print(str(exc), file=sys.stderr)
+                    continue
+                if lang == "ru" and message.startswith("Missing: "):
+                    message = "Не хватает пакетов или команд: " + message[9:] + ". Сначала установите пакеты."
+                print(message, file=sys.stderr)
                 code = 1
             if args.action:
                 return code
     except (KeyboardInterrupt, EOFError):
         return 130
-    return 0
+    return code
 
 
 if __name__ == "__main__":

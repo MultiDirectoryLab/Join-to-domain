@@ -1,5 +1,7 @@
 """System operations and reversible file replacements."""
 
+import time
+import sys
 import json
 import os
 import subprocess
@@ -20,6 +22,34 @@ class Context:
         self.dry_run = dry_run
         self.backup_dir = None
         self._files = {}
+        self.profile = False
+        self.lang = "ru"
+        self.timings = []
+        self._phase = None
+
+    def phase(self, name):
+        if not self.profile:
+            return
+        now = time.monotonic_ns()
+        if self._phase:
+            self.timings.append((self._phase, now - self._since))
+        self._since = now
+        self._phase = name
+
+    def report(self, action, success):
+        if not self.profile:
+            return
+        self.phase(None)
+        data = {"action": action, "success": success,
+                "total_ms": round(sum(ns for _, ns in self.timings) / 1e6, 3),
+                "steps": [{"name": key, "ms": round(ns / 1e6, 3)} for key, ns in self.timings]}
+        line = "MDJOIN_PROFILE " + json.dumps(data, separators=(",", ":"))
+        if self.journal:
+            syslog.syslog(line)
+        print(line, file=sys.stderr, flush=True)
+
+    def progress(self, ru, en):
+        self.log(ru if self.lang == "ru" else en)
 
     def log(self, message):
         if self.journal:

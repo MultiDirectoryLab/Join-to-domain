@@ -30,6 +30,8 @@ class SaltTests(unittest.TestCase):
         run = self.ctx.run
 
         def fake_run(args, **kwargs):
+            if "ActiveState" in args:
+                return subprocess.CompletedProcess(args, 0, "inactive\n")
             if args[0] == "cp":
                 return run(args, **kwargs)
             return subprocess.CompletedProcess(

@@ -20,6 +20,8 @@ class PackageTests(unittest.TestCase):
             dry_run=False,
             run=Mock(return_value=subprocess.CompletedProcess([], 0, "")),
             log=Mock(),
+            phase=Mock(),
+            progress=Mock(),
         )
         self.which = patch("mdjoin.packages.shutil.which", side_effect=lambda cmd: cmd)
         self.which.start()

@@ -9,8 +9,8 @@ import subprocess
 import time
 
 from .packages import Packages
+from .service import UNIT, stop_for_join
 
-UNIT = "salt-minion.service"
 GUID = re.compile(
     r"[\da-f]{8}-[\da-f]{4}-[1-5][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}",
     re.IGNORECASE | re.ASCII,
@@ -105,19 +105,20 @@ def _settings(ctx, address, guid, fingerprint):
     )
 
 
-def _restart(ctx):
+def _start(ctx):
     ctx.run(["systemctl", "daemon-reload"])
     ctx.run(["systemctl", "enable", UNIT], check=False)
-    ctx.run(["systemctl", "restart", UNIT])
+    ctx.run(["systemctl", "start", UNIT])
 
 
 def _confirm(ctx, address):
-    for attempt in range(10):
-        if attempt == 4:
-            ctx.log("Waiting for Salt minion to reconnect")
-            _restart(ctx)
+    ctx.phase("salt.connection")
+    deadline = time.monotonic() + 45
+    for attempt in range(45):
+        if time.monotonic() >= deadline:
+            break
         if attempt:
-            time.sleep(2)
+            time.sleep(1)
         if ctx.run(["systemctl", "is-active", "--quiet", UNIT], check=False).returncode:
             continue
         try:
@@ -144,6 +145,7 @@ def configure(ctx, client, hostname, domain, dn):
     if not shutil.which("salt-minion") or not shutil.which("salt-call"):
         raise RuntimeError("Install salt-minion and salt-call before joining")
     address = str(ipaddress.IPv4Address(client.ip))
+    ctx.phase("salt.identity")
     fingerprint = client.salt_key()
     guid = client.guid(dn)
     if not GUID.fullmatch(guid or ""):
@@ -161,13 +163,14 @@ def configure(ctx, client, hostname, domain, dn):
         0o644,
     )
     ctx.run(["systemctl", "daemon-reload"])
-    ctx.log("Stopping salt-minion")
-    ctx.run(["systemctl", "stop", UNIT], check=False)
+    ctx.phase("salt.stop")
+    stop_for_join(ctx)
     if (
         shutil.which("pgrep")
         and not ctx.run(["pgrep", "-x", "salt-minion"], check=False).returncode
     ):
         raise RuntimeError("Salt minion still running after service stop")
+    ctx.phase("salt.settings")
     # Preserve the existing keypair. Salt creates some files on first start.
     pki = base / "pki/minion"
     for name in ("minion.pem", "minion.pub", "minion_master.pub"):
@@ -180,8 +183,9 @@ def configure(ctx, client, hostname, domain, dn):
             client.salt_delete(previous)
         except (OSError, RuntimeError):
             ctx.log("Previous Salt minion key could not be removed")
-    _restart(ctx)
-    time.sleep(8)
+    ctx.phase("salt.start")
+    _start(ctx)
+    ctx.phase("salt.accept")
     ctx.log("Checking Salt key and master connection")
     client.salt_accept(guid, connected=lambda: _confirm(ctx, address))
     return guid
