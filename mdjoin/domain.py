@@ -41,9 +41,44 @@ def saved(ctx):
     return parse(state.read_text())
 
 
+def switch_target(ctx, server):
+    """Verify the new directory while the current membership is still active."""
+    previous = saved(ctx)
+    if not server:
+        server = input("Новый контроллер MultiDirectory: ").strip()
+    client = Client(ctx, server)
+    client.install_certificate(probe=True)
+    info = client.service_info([client.ip] if client.host == client.ip else None)
+    authenticate(client)
+    domain = client.domain()
+    if domain == previous["DOMAIN"]:
+        raise RuntimeError("Use Rejoin for the current domain")
+    if info is not None and info["domain_ldap_name"] != domain:
+        raise RuntimeError("RootDSE or service_info mismatch")
+    edition = info["md_edition"] if info is not None else select_edition()
+    servers = info["md_dns_servers"] if info is not None else [client.ip]
+    if not any(DNS(ctx).check_srv(domain, address) for address in servers):
+        raise RuntimeError("New domain DNS verification failed")
+    if edition == "enterprise" and not all(shutil.which(x) for x in ("salt-minion", "salt-call")):
+        raise RuntimeError("Install Salt first")
+    controller = client.controller(client.ip, domain)
+    if not controller:
+        raise RuntimeError("Controller lookup failed")
+    return client, domain, edition, servers, controller, DNS(ctx).hostname()
+
+
 def connect(ctx, action, server):
     state = ctx.root / "etc/MultiDirectory/state/join.env"
     previous = saved(ctx) if action == "rejoin" and generations(ctx) else {}
+    switch = None
+    if action == "join" and generations(ctx):
+        config.preflight(ctx)
+        missing = Packages(ctx).missing()
+        if missing:
+            raise RuntimeError("Missing: " + ", ".join(missing))
+        switch = switch_target(ctx, server)
+        ctx.log("Restoring local settings before joining " + switch[1])
+        unwind(ctx)
     if not previous:
         if generations(ctx) or status(ctx)["state"] != "no_record":
             raise RuntimeError("Existing domain state. Use its original backend.")
@@ -58,12 +93,21 @@ def connect(ctx, action, server):
     missing = Packages(ctx).missing()
     if missing:
         raise RuntimeError("Missing: " + ", ".join(missing))
-    host = server or previous.get("API_HOST") or input("MultiDirectory: ").strip()
-    client = Client(ctx, host)
+    if switch:
+        client = switch[0]
+    else:
+        host = server or previous.get("API_HOST") or input("MultiDirectory: ").strip()
+        client = Client(ctx, host)
     dns = DNS(ctx)
     with transaction(ctx):
-        client.install_certificate()
-        info = client.service_info([client.ip] if client.host == client.ip else None)
+        if switch:
+            client.install_certificate(expected=client.certificate)
+            _, verified_domain, verified_edition, verified_servers, _, _ = switch
+            info = {"domain_ldap_name": verified_domain, "md_edition": verified_edition,
+                    "md_dns_servers": verified_servers}
+        else:
+            client.install_certificate()
+            info = client.service_info([client.ip] if client.host == client.ip else None)
         if info is None:
             edition = previous.get("EDITION") or select_edition()
             servers = dns.prompt([client.ip], "")
@@ -84,15 +128,16 @@ def connect(ctx, action, server):
             raise RuntimeError("Install Salt first")
         if "domain_ldap_name" in info:
             servers = dns.prompt(info["md_dns_servers"], domain)
-            authenticate(client)
+            if not switch:
+                authenticate(client)
         if client.domain() != domain or not dns.check_srv(domain):
             raise RuntimeError("RootDSE or DNS mismatch")
-        controller = client.controller(
+        controller = switch[4] if switch else client.controller(
             client.ip, domain, previous.get("CONTROLLER_FQDN")
         )
         if not controller:
             raise RuntimeError("Controller lookup failed")
-        name = previous.get("HOSTNAME") or dns.prompt_hostname(domain)
+        name = dns.hostname(switch[5], domain) if switch else (previous.get("HOSTNAME") or dns.prompt_hostname(domain))
         if not valid_hostname(name):
             raise ValueError("Invalid hostname")
         fqdn = name + "." + domain

@@ -114,3 +114,28 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(main([action, "--dry-run", "--native"]), 0)
         run.assert_not_called()
         call.assert_not_called()
+
+    def test_switch_verifies_dns_before_unwind(self):
+        with (
+            patch("mdjoin.domain.saved", return_value={"DOMAIN": "old.example.org"}),
+            patch("mdjoin.domain.generations", return_value=["old"]),
+            patch("mdjoin.domain.config.preflight"),
+            patch("mdjoin.domain.Packages") as packages,
+            patch("mdjoin.domain.Client") as api,
+            patch("mdjoin.domain.authenticate"),
+            patch("mdjoin.domain.DNS") as dns,
+            patch("mdjoin.domain.unwind") as unwind,
+        ):
+            packages.return_value.missing.return_value = []
+            client = api.return_value
+            client.domain.return_value = "new.example.org"
+            client.service_info.return_value = {
+                "domain_ldap_name": "new.example.org",
+                "md_edition": "community",
+                "md_dns_servers": ["192.0.2.1"],
+            }
+            dns.return_value.check_srv.return_value = False
+            with self.assertRaisesRegex(RuntimeError, "DNS verification"):
+                domain.connect(self.ctx, "join", "new.example.org")
+            unwind.assert_not_called()
+            client.install_certificate.assert_called_once_with(probe=True)

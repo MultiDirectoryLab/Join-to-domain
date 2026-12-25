@@ -27,7 +27,7 @@ def manifest(source):
             continue
         key = field[:-5]
         path = Path(fields[field])
-        if not path.is_absolute() or ".." in path.parts or path in records:
+        if not path.is_absolute() or ".." in path.parts or path in records or len(path.parts) < 3:
             raise ValueError("Invalid Bash restore destination")
         if path.parts[1:2] not in (("etc",), ("usr",), ("var",)):
             raise ValueError("Unsupported Bash restore destination")
@@ -48,31 +48,102 @@ def manifest(source):
     return records
 
 
-def original(ctx):
-    """Read the Bash original backup pointer in the managed backup directory."""
+def trusted(path):
+    info = path.lstat()
+    if path.is_symlink() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError(f"Unsafe Bash backup metadata: {path}")
+
+
+def locate(ctx, active=False):
+    from .state import parse
+
     base = ctx.root / "etc/MultiDirectory"
-    pointer = base / "state/original-backup"
-    raw = Path(pointer.read_text().strip())
-    if raw.parent != Path("/etc/MultiDirectory/backups") or not raw.name.startswith("join-"):
-        raise ValueError("Invalid original backup pointer")
-    folder = base / "backups" / raw.name
-    for path in (base, pointer.parent, pointer, folder.parent, folder, folder / "manifest.env"):
-        info = path.lstat()
-        if path.is_symlink() or info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise ValueError("Unsafe Bash backup metadata")
-    return manifest(folder / "manifest.env")
+    state = base / "state"
+    trusted(base)
+    trusted(state)
+    pointer = state / ("active-backup" if active else "original-backup")
+    references = []
+    if pointer.exists():
+        trusted(pointer)
+        references.append(pointer.read_text().strip())
+    join = state / ("transaction.env" if active else "join.env")
+    if join.exists():
+        trusted(join)
+        references.append(parse(join.read_text()).get(
+            "OPERATION_BACKUP" if active else "BACKUP_DIR", ""))
+    errors = []
+    for value in dict.fromkeys(filter(None, references)):
+        try:
+            raw = Path(value)
+            prefixes = ("join-", "rejoin-") if active else ("join-",)
+            if raw.parent != Path("/etc/MultiDirectory/backups") or not raw.name.startswith(prefixes):
+                raise ValueError("Invalid Bash backup reference")
+            folder = base / "backups" / raw.name
+            for path in (folder.parent, folder, folder / "manifest.env"):
+                trusted(path)
+            return folder, manifest(folder / "manifest.env")
+        except (OSError, ValueError) as error:
+            errors.append(str(error))
+    if not active and (state / "manifest").is_file() and (state / "backups").is_dir():
+        trusted(state / "manifest")
+        trusted(state / "backups")
+        records = {}
+        for name in (state / "manifest").read_text().splitlines():
+            if not name:
+                continue
+            path = Path(name)
+            if not path.is_absolute() or ".." in path.parts or path.parts[1:2] not in (
+                ("etc",), ("usr",), ("var",)
+            ) or path in (Path("/etc"), Path("/usr"), Path("/var")):
+                raise ValueError("Unsafe flat Bash backup destination")
+            if path == base or path.parts[:3] == ("/", "etc", "MultiDirectory"):
+                continue
+            candidate = Path("backups") / name.replace("/", "__")
+            records[path] = candidate if os.path.lexists(state / candidate) else None
+        if records:
+            return state, records
+    raise ValueError("No complete Bash backup. " + "; ".join(errors))
+
+
+def original(ctx):
+    return locate(ctx)[1]
+
 
 def adopt(ctx):
-    """Import an intact Bash join without changing running system settings."""
-    import json
     from .state import status
-    from .transaction import UNITS, atomic, folder, generations
+    from .transaction import atomic, folder, generations
+    import json
 
     if generations(ctx) or status(ctx)["state"] != "recorded":
         return False
-    records = original(ctx)
+    source, records = locate(ctx)
+    snapshot = import_snapshot(ctx, source, records)
+    atomic(folder(ctx) / "index.json", json.dumps([snapshot.name]))
+    return True
+
+
+def recover(ctx):
+    from .state import status
+    from .transaction import restore
+
+    if status(ctx)["state"] != "interrupted":
+        return False
+    source, records = locate(ctx, active=True)
+    restore(ctx, import_snapshot(ctx, source, records, active=True))
+    state = ctx.root / "etc/MultiDirectory/state"
+    for marker in ("active-backup", "transaction.env", "rollback-in-progress"):
+        path = state / marker
+        if path.exists():
+            path.unlink()
+    return True
+
+
+def import_snapshot(ctx, source, records, active=False):
+    import json
+    from .transaction import UNITS, atomic, folder
+
     base = ctx.root / "etc/MultiDirectory"
-    source = base / "backups" / Path((base / "state/original-backup").read_text().strip()).name
+    operation_only = active and source.name.startswith("rejoin-")
     services = {}
     service_file = source / "domain-services.state"
     if service_file.exists():
@@ -87,8 +158,11 @@ def adopt(ctx):
             if unit in UNITS:
                 services[unit] = [enabled, active]
     network = base / "state/networkmanager-dns.env"
+    if operation_only:
+        network = source / "networkmanager-dns.env"
     runtime = {}
-    hostname = source / "files/etc/hostname"
+    hostname_backup = records.get(Path("/etc/hostname"))
+    hostname = source / hostname_backup if hostname_backup else source
     if hostname.is_file() and not hostname.is_symlink():
         runtime["hostname"] = [hostname.read_text().strip(), ""]
     if network.exists():
@@ -116,12 +190,12 @@ def adopt(ctx):
         relative = destination.relative_to("/")
         files.append([str(relative), backup is not None])
         if backup is not None:
-            output = snapshot / backup
+            output = snapshot / "files" / relative
             output.parent.mkdir(parents=True, exist_ok=True)
             ctx.run(["cp", "-a", "--", str(source / backup), str(output)])
     for name in ("join.env", "original-backup", "sssd-sockets.state", "networkmanager-dns.env"):
         relative = "etc/MultiDirectory/state/" + name
-        if [relative, True] not in files and [relative, False] not in files:
+        if not operation_only and [relative, True] not in files and [relative, False] not in files:
             files.append([relative, False])
     atomic(snapshot / "files.json", json.dumps(files))
     atomic(snapshot / "services.json", json.dumps(services))
@@ -130,5 +204,4 @@ def adopt(ctx):
         (snapshot / marker).touch()
     if (source / "authselect.valid").is_file():
         (snapshot / "authselect.valid").touch()
-    atomic(target / "index.json", json.dumps([snapshot.name]))
-    return True
+    return snapshot

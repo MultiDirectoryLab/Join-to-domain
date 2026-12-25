@@ -77,13 +77,19 @@ class Client:
             sock.close()
             raise
 
-    def install_certificate(self, probe=False):
+    @property
+    def certificate(self):
+        return self._certificate
+
+    def install_certificate(self, probe=False, expected=None):
         # Retrieve the public certificate without ever sending credentials.
         discovery = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         discovery.check_hostname = False
         discovery.verify_mode = ssl.CERT_NONE
         with self._connect(discovery) as conn:
             der = conn.getpeercert(binary_form=True)
+        if expected is not None and der != expected:
+            raise ssl.SSLError("Verified controller certificate changed")
         pem = ssl.DER_cert_to_PEM_cert(der)
         trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         trust.load_verify_locations(cadata=pem)

@@ -103,6 +103,7 @@ def execute(args, action, lang):
 def change(ctx, args, action, lang):
     if action == "recover":
         transaction.recover(ctx)
+        legacy.recover(ctx)
         return 0
     if (transaction.folder(ctx) / "pending").exists() or (
         transaction.folder(ctx) / "leaving"
@@ -128,7 +129,7 @@ def change(ctx, args, action, lang):
         ):
             ctx.run(["reboot"])
         return 0
-    if action in ("rejoin", "leave", "renew-certificate"):
+    if action in ("join", "rejoin", "leave", "renew-certificate"):
         legacy.adopt(ctx)
     if action in ("join", "rejoin"):
         domain.connect(ctx, action, args.server)
