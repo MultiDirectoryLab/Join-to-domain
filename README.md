@@ -1,6 +1,6 @@
 # Join-to-domain для MultiDirectory
 
-[Python-клиент mdjoin](PYTHON.md) доступен для стендовых испытаний. Ниже описана рабочая Bash-версия.
+В этой ветке `sudo ./linux/join-to-domain.sh` запускает [Python-клиент](PYTHON.md). Прежняя реализация доступна через `sudo ./linux/join-to-domain.sh --bash`. Ниже описана Bash-версия.
 
 Интерактивный Bash-скрипт для подключения Linux-компьютера к домену MultiDirectory (MD), повторного присоединения, безопасного выхода из домена и обслуживания установленной конфигурации.
 

@@ -1,20 +1,20 @@
 # Python-клиент mdjoin
 
-Версия для стендовых испытаний. Исходный запуск через `linux/join-to-domain.sh` сохранён. Запускайте Python из корня репозитория или используйте установленную команду `mdjoin`. Python-клиент использует стандартную библиотеку и системные утилиты. Для подключения требуются root, systemd, доступ к репозиториям пакетов и контроллеру. Выпуск собран для x86-64 с Python от 3.8. На стенде проверен Python 3.11.
+Версия для стендовых испытаний. Стандартный запуск через `linux/join-to-domain.sh` открывает интерфейс Python. Флаг `--bash` первым аргументом запускает прежний обработчик. Запускайте Python из корня репозитория или используйте установленную команду `mdjoin`. Python-клиент использует стандартную библиотеку и системные утилиты. Для подключения требуются root, systemd, доступ к репозиториям пакетов и контроллеру. Выпуск собран для x86-64 с Python от 3.8. На стенде проверен Python 3.11.
 
 ## Запуск
 
 ```bash
-python3 -m mdjoin --help
-python3 -m mdjoin join --dry-run --server dc.example.org
-sudo python3 -m mdjoin
-sudo python3 -m mdjoin install --edition enterprise
-sudo python3 -m mdjoin diagnose --server dc.example.org
-sudo python3 -m mdjoin join --server dc.example.org
-sudo python3 -m mdjoin status --json
-sudo python3 -m mdjoin renew-certificate
-sudo python3 -m mdjoin rejoin
-sudo python3 -m mdjoin leave
+./linux/join-to-domain.sh --help
+./linux/join-to-domain.sh join --dry-run --server dc.example.org
+sudo ./linux/join-to-domain.sh
+sudo ./linux/join-to-domain.sh install --edition enterprise
+sudo ./linux/join-to-domain.sh diagnose --server dc.example.org
+sudo ./linux/join-to-domain.sh join --server dc.example.org
+sudo ./linux/join-to-domain.sh status --json
+sudo ./linux/join-to-domain.sh renew-certificate
+sudo ./linux/join-to-domain.sh rejoin
+sudo ./linux/join-to-domain.sh leave
 ```
 
 Команды выполняются по отдельности. Для Community при установке выберите `--edition community`. Без параметров откроется меню. Ввод пароля интерактивный. При первом обращении клиент доверяет полученному сертификату после проверки его имени и срока действия. Перед вводом пароля сверьте выведенный SHA-256 с администратором контроллера. Изменение сохранённого сертификата требует подтверждения.
