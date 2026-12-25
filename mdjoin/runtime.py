@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import shutil
 import syslog
 import tempfile
 from pathlib import Path
@@ -86,9 +87,13 @@ class Context:
     def restore(self):
         for path, saved in reversed(list(self._files.items())):
             if saved is None:
-                if path.exists() or path.is_symlink():
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                elif path.exists() or path.is_symlink():
                     path.unlink()
             else:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
                 self.run(
                     ["cp", "-aT", "--remove-destination", "--", str(saved), str(path)]
                 )

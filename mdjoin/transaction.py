@@ -100,7 +100,7 @@ def restore(ctx, directory, resume=True):
         if not name or Path(name).is_absolute() or ".." in Path(name).parts:
             raise ValueError("Invalid backup path")
         saved = directory / "files" / name
-        if existed and not (saved.is_file() or saved.is_symlink()):
+        if existed and not (saved.is_file() or saved.is_dir() or saved.is_symlink()):
             raise RuntimeError("Missing backup " + name)
         ctx._files[ctx.root / name] = saved if existed else None
     if not (directory / "configured").exists():

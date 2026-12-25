@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mdjoin import compat, domain, transaction
+from mdjoin import domain, transaction
 from mdjoin.__main__ import MENU, main
 from mdjoin.runtime import Context
 from mdjoin.state import parse, status
@@ -114,16 +114,3 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(main([action, "--dry-run", "--native"]), 0)
         run.assert_not_called()
         call.assert_not_called()
-
-    def test_adapter(self):
-        # Exercise the actual Bash module loader with a harmless replacement.
-        with tempfile.TemporaryDirectory() as tmp:
-            lib = Path(tmp) / "lib"
-            lib.mkdir()
-            (lib / "main.sh").write_text(
-                'setup_logging() { :; }\nrun_configure_flow() { test "$API_HOST" = example.org && return 17; }\n'
-            )
-            with patch.object(compat, "BASE", Path(tmp)):
-                self.assertEqual(
-                    compat.execute(self.ctx, "join", "ru", "example.org"), 17
-                )

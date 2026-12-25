@@ -21,7 +21,7 @@ sys.exit(main())
 def stage(tree, kind):
     target = tree / "usr/lib/mdjoin"
     target.mkdir(parents=True)
-    for folder in ("mdjoin", "linux"):
+    for folder in ("mdjoin", "linux/.join-to-domain/files"):
         ignore = shutil.ignore_patterns(
             "__pycache__", "*.pyc", "*.rpm" if kind == "deb" else "*.deb"
         )
@@ -49,7 +49,7 @@ def build(kind):
 Version: 2.0.0~preview1-1
 Architecture: amd64
 Maintainer: MultiDirectoryLab <MultiDirectoryLab@users.noreply.github.com>
-Depends: python3 (>= 3.8), bash
+Depends: python3 (>= 3.8)
 Description: {DESCRIPTION}
 """)
             subprocess.run(
@@ -72,7 +72,7 @@ Release: 0.1.preview
 Summary: {DESCRIPTION}
 License: LicenseRef-MultiDirectory
 ExclusiveArch: x86_64
-Requires: python3 >= 3.8, bash
+Requires: python3 >= 3.8
 AutoReqProv: no
 %global __os_install_post %{{nil}}
 %description

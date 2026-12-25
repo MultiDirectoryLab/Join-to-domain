@@ -165,9 +165,9 @@ def configure(ctx, hostname, domain, servers, keytab):
             _template(ctx, "ssh_md.conf", values),
             0o644,
         )
-    helper = ctx.assets / "accountsservice/md-cache-accountsservice-user"
+    helper = Path(__file__).with_name("accounts.py")
     if helper.is_file():
-        ctx.write(ctx.root / "usr/local/sbin" / helper.name, helper.read_bytes(), 0o755)
+        ctx.write(ctx.root / "usr/local/sbin" / "md-cache-accountsservice-user", helper.read_bytes(), 0o755)
     for folder, mode in (("profile.d", 0o644), ("sudoers.d", 0o440)):
         for path in sorted((ctx.assets / folder).glob("*")):
             if path.is_file():

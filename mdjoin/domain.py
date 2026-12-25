@@ -7,7 +7,7 @@ from getpass import getpass
 from . import config, pam, salt
 from .api import Client
 from .dns import DNS, valid_hostname
-from .packages import Packages
+from .packages import Packages, select_edition
 from .state import parse, status
 from .transaction import (
     disable_sockets,
@@ -64,10 +64,15 @@ def connect(ctx, action, server):
     with transaction(ctx):
         client.install_certificate()
         info = client.service_info([client.ip] if client.host == client.ip else None)
-        if not info:
-            raise RuntimeError("Legacy server requires compatibility mode")
-        domain = info["domain_ldap_name"]
-        edition = info["md_edition"]
+        if info is None:
+            edition = previous.get("EDITION") or select_edition()
+            servers = dns.prompt([client.ip], "")
+            authenticate(client)
+            domain = client.domain()
+            info = {"md_dns_servers": [client.ip]}
+        else:
+            domain = info["domain_ldap_name"]
+            edition = info["md_edition"]
         enterprise = edition == "enterprise"
         if previous and (
             domain != previous["DOMAIN"] or edition != previous["EDITION"]
@@ -77,8 +82,9 @@ def connect(ctx, action, server):
             shutil.which(x) for x in ("salt-minion", "salt-call")
         ):
             raise RuntimeError("Install Salt first")
-        servers = dns.prompt(info["md_dns_servers"], domain)
-        authenticate(client)
+        if "domain_ldap_name" in info:
+            servers = dns.prompt(info["md_dns_servers"], domain)
+            authenticate(client)
         if client.domain() != domain or not dns.check_srv(domain):
             raise RuntimeError("RootDSE or DNS mismatch")
         controller = client.controller(

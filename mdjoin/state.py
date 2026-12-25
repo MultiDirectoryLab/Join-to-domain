@@ -20,7 +20,7 @@ PUBLIC = {
 def parse(text):
     result = {}
     for line in text.splitlines():
-        match = re.fullmatch(r"(?:export\s+)?([A-Z_]+)=(.*)", line.strip())
+        match = re.fullmatch(r"(?:export\s+)?([A-Z0-9_]+)=(.*)", line.strip())
         if not match:
             continue
         key, value = match.groups()

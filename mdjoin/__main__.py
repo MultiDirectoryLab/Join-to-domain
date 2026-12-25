@@ -10,7 +10,7 @@ import sys
 import syslog
 from http.client import HTTPException
 
-from . import compat, domain, transaction
+from . import domain, legacy, transaction
 from .api import Client
 from .dns import DNS
 from .packages import Packages
@@ -108,15 +108,7 @@ def change(ctx, args, action, lang):
         transaction.folder(ctx) / "leaving"
     ).exists():
         raise RuntimeError("Run mdjoin recover first")
-    managed = bool(transaction.generations(ctx))
-    if args.compat and managed:
-        raise RuntimeError("Python membership requires native recovery")
-    native = (
-        managed
-        or args.native
-        or (not args.compat and status(ctx)["state"] == "no_record")
-    )
-    if action == "install" and (args.edition or native):
+    if action == "install":
         Packages(ctx).install(args.edition)
         return 0
     if action == "remove-packages":
@@ -136,19 +128,15 @@ def change(ctx, args, action, lang):
         ):
             ctx.run(["reboot"])
         return 0
-    if native:
-        if action in ("join", "rejoin"):
-            domain.connect(ctx, action, args.server)
-        elif action == "renew-certificate":
-            domain.renew(ctx)
-        elif action == "leave":
-            domain.leave(ctx, args.offline)
-        return 0
-    if args.offline:
-        raise RuntimeError(
-            "Use the interactive offline option for legacy installations"
-        )
-    return compat.execute(ctx, action, lang, args.server)
+    if action in ("rejoin", "leave", "renew-certificate"):
+        legacy.adopt(ctx)
+    if action in ("join", "rejoin"):
+        domain.connect(ctx, action, args.server)
+    elif action == "renew-certificate":
+        domain.renew(ctx)
+    elif action == "leave":
+        domain.leave(ctx, args.offline)
+    return 0
 
 
 def main(argv=None):
@@ -161,17 +149,7 @@ def main(argv=None):
     parser.add_argument("--lang", choices=["ru", "en"])
     parser.add_argument("--server")
     parser.add_argument("--edition", choices=["community", "enterprise"])
-    modes = parser.add_mutually_exclusive_group()
-    modes.add_argument(
-        "--compat",
-        action="store_true",
-        help="Use the Bash workflow for legacy installations",
-    )
-    modes.add_argument(
-        "--native",
-        action="store_true",
-        help="Experimental Python backend for clean test machines",
-    )
+    parser.add_argument("--native", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -186,7 +164,7 @@ def main(argv=None):
         or not DOMAIN.fullmatch(args.server)
     ):
         parser.error("--server requires join, rejoin or diagnose and a domain or IPv4")
-    if args.edition and (args.action != "install" or args.compat):
+    if args.edition and args.action != "install":
         parser.error("--edition requires install")
     actions = [(args.action, args.lang or "ru")] if args.action else menu(args.lang)
     try:
