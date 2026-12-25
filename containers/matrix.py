@@ -36,7 +36,7 @@ def main():
         install = f"{manager} install -y python3 openssl"
         if manager == "apt-get":
             install = "apt-get update && " + install
-        command = install + " && python3 -m unittest discover -s tests"
+        command = "(command -v python3 && command -v openssl || { " + install + "; }) && python3 -m unittest discover -s tests"
         results[distro] = subprocess.call(
             shlex.split(args.engine) + ["run", "--rm", "-v", f"{ROOT}:/project:ro", "-w", "/project",
                            "-e", "PYTHONDONTWRITEBYTECODE=1", image, "sh", "-ec", command]
