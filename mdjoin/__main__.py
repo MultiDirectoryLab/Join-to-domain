@@ -87,7 +87,10 @@ def execute(args, action, lang):
     if os.geteuid():
         raise PermissionError("Run as root / Требуются права root")
     with open("/run/mdjoin.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("Another mdjoin operation is running") from error
         syslog.openlog("mdjoin")
         syslog.syslog("start " + action)
         ctx.journal = True

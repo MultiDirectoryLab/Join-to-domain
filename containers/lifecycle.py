@@ -3,6 +3,7 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from mdjoin.runtime import Context
@@ -42,8 +43,12 @@ def main():
         membership = status(ctx)
         if membership["state"] != "recorded" or not active("sssd.service"):
             raise RuntimeError("Membership or SSSD check failed")
-        if membership.get("with_salt") == "1" and not active("salt-minion.service"):
-            raise RuntimeError("Salt service check failed")
+        if membership.get("with_salt") == "1":
+            deadline = time.monotonic() + 30
+            while not active("salt-minion.service") and time.monotonic() < deadline:
+                time.sleep(2)
+            if not active("salt-minion.service"):
+                raise RuntimeError("Salt service check failed")
         if args.domain_user:
             subprocess.run(["getent", "passwd", args.domain_user], check=True)
         print(f"Verified membership in {membership['domain']}", flush=True)
