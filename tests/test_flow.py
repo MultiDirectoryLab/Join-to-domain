@@ -139,3 +139,24 @@ class Lifecycle(unittest.TestCase):
                 domain.connect(self.ctx, "join", "new.example.org")
             unwind.assert_not_called()
             client.install_certificate.assert_called_once_with(probe=True)
+
+    def test_alt_packaged_sssd_default(self):
+        path = self.ctx.root / "etc/sssd/sssd.conf"
+        path.parent.mkdir(parents=True)
+        path.write_text("[sssd]\nservices = nss, pam\nuser = _sssd\n")
+        with patch("mdjoin.domain.Packages") as packages, patch.object(self.ctx, "run") as run:
+            packages.return_value.alt = True
+            responses = [
+                subprocess.CompletedProcess([], 0, stdout="inactive\n"),
+                subprocess.CompletedProcess([], 0, stdout="sssd"),
+                subprocess.CompletedProcess([], 0, stdout=""),
+            ]
+            run.side_effect = responses
+            self.assertTrue(domain.is_alt_sssd_default(self.ctx, path, packages.return_value))
+            run.side_effect = responses[:2] + [
+                subprocess.CompletedProcess([], 1, stdout="S.5....T. c /etc/sssd/sssd.conf"),
+            ]
+            self.assertFalse(domain.is_alt_sssd_default(self.ctx, path, packages.return_value))
+            path.write_text("[sssd]\ndomains = example.org\n[domain/example.org]\n")
+            run.side_effect = responses
+            self.assertFalse(domain.is_alt_sssd_default(self.ctx, path, packages.return_value))

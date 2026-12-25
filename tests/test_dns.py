@@ -140,3 +140,14 @@ class DNSTest(unittest.TestCase):
         self.dns.hostname("pc1", "example.test")
         self.ctx.run.assert_not_called()
         self.assertFalse(self.dns.resolver.exists())
+
+    def test_alt_prefers_networkd_for_its_managed_interface(self):
+        (self.root / "etc/os-release").write_text("ID=altlinux\n")
+        (self.root / "etc/net/ifaces/default").mkdir(parents=True)
+        self.answers["ip -4 route get 10.0.0.1"] = "dev en1"
+        self.answers["networkctl --no-pager status en1"] = (
+            "Network File: /run/systemd/network/10-cloud-init.network"
+        )
+        with patch.object(self.dns, "_networkd") as networkd:
+            self.dns.configure("10.0.0.1")
+        networkd.assert_called_once_with(["10.0.0.1"], False, "en1", "10-cloud-init.network")

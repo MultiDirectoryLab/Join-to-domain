@@ -67,6 +67,31 @@ def switch_target(ctx, server):
     return client, domain, edition, servers, controller, DNS(ctx).hostname()
 
 
+def is_alt_sssd_default(ctx, path, packages):
+    """Recognize the inactive, unmodified SSSD configuration shipped by ALT."""
+    if not packages.alt or not path.is_file() or path.is_symlink():
+        return False
+    state = ctx.run(["systemctl", "show", "sssd.service", "-p", "ActiveState", "--value"])
+    if state.stdout.strip() != "inactive":
+        return False
+    owner = ctx.run(["rpm", "-qf", "--qf", "%{NAME}", str(path)], check=False)
+    if owner.returncode or owner.stdout.strip() != "sssd":
+        return False
+    verification = ctx.run(["rpm", "-Vf", str(path)], check=False)
+    if verification.returncode:
+        return False
+    from configparser import ConfigParser, Error
+
+    parser = ConfigParser(interpolation=None)
+    try:
+        parser.read_string(path.read_text())
+    except (Error, OSError, UnicodeError):
+        return False
+    return (parser.has_section("sssd")
+            and not parser.get("sssd", "domains", fallback="").strip()
+            and all("/" not in section for section in parser.sections()))
+
+
 def connect(ctx, action, server):
     state = ctx.root / "etc/MultiDirectory/state/join.env"
     previous = saved(ctx) if action == "rejoin" and generations(ctx) else {}
@@ -84,13 +109,17 @@ def connect(ctx, action, server):
             raise RuntimeError("Existing domain state. Use its original backend.")
         for path in (
             "etc/krb5.keytab",
-            "etc/sssd/sssd.conf",
             "etc/MultiDirectory/state/original-backup",
         ):
             if (ctx.root / path).exists():
                 raise RuntimeError("Existing configuration: " + path)
+    packages = Packages(ctx)
+    sssd = ctx.root / "etc/sssd/sssd.conf"
+    if not previous and (sssd.exists() or sssd.is_symlink()):
+        if not is_alt_sssd_default(ctx, sssd, packages):
+            raise RuntimeError("Existing configuration: etc/sssd/sssd.conf")
     config.preflight(ctx)
-    missing = Packages(ctx).missing()
+    missing = packages.missing()
     if missing:
         raise RuntimeError("Missing: " + ", ".join(missing))
     if switch:

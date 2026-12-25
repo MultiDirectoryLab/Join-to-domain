@@ -253,11 +253,6 @@ class DNS:
         iface = match[1] if match else ""
         if iface and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.:-]*", iface):
             raise RuntimeError("Некорректное имя интерфейса")
-        release = _read(self.root / "etc/os-release")
-        if (self.root / "etc/net/ifaces").is_dir() and re.search(
-            r"(?m)^ID(?:_LIKE)?=.*\b(?:altlinux|alt|sisyphus)\b", release
-        ):
-            return self._alt(servers, replace, iface)
         if iface:
             mapping = self._query(
                 "netplan", "generate", "--mapping", iface, optional=True
@@ -285,6 +280,11 @@ class DNS:
             match = re.search(r"Network File:\s+(/\S+)", status)
             if match:
                 return self._networkd(servers, replace, iface, Path(match[1]).name)
+        release = _read(self.root / "etc/os-release")
+        if (self.root / "etc/net/ifaces").is_dir() and re.search(
+            r"(?m)^ID(?:_LIKE)?=.*\b(?:altlinux|alt|sisyphus)\b", release
+        ):
+            return self._alt(servers, replace, iface)
         if self._resolved():
             existing = self._query("resolvectl", "dns")
             match = re.search(r"(?m)^Global:[ \t]*(.*)$", existing)
