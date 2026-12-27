@@ -10,12 +10,12 @@ import sys
 import syslog
 from http.client import HTTPException
 
-from . import domain, legacy, transaction
+from . import cleanup, domain, legacy, transaction
 from .api import Client
-from .dns import DNS
+from .dns import DNS, valid_hostname
 from .packages import Packages
 from .runtime import Context
-from .state import DOMAIN, status
+from .state import DOMAIN, parse, status
 
 LABELS = {
     "ru": (
@@ -112,14 +112,84 @@ def execute(args, action, lang):
         return code
 
 
+def native_recovery_pending(ctx):
+    state = transaction.folder(ctx)
+    return (state / "pending").exists() or (state / "leaving").exists()
+
+
+def conservative_recovery(ctx, *, leave=False, offline=False):
+    if transaction.generations(ctx) or not cleanup.detect(ctx):
+        return False
+    ctx.log("Нет пригодного снимка. Можно удалить только опознанные компоненты MultiDirectory.")
+    fields = {}
+    if leave and not offline:
+        source = ctx.root / "etc/MultiDirectory/state/join.env"
+        if legacy.present(source):
+            text = legacy.trusted_text(source)
+            try:
+                fields = parse(text)
+            except ValueError:
+                pass
+    valid_identity = DOMAIN.fullmatch(fields.get("DOMAIN", "")) and valid_hostname(
+        fields.get("HOSTNAME", "")
+    )
+    if not valid_identity or not domain.leave_remote(ctx, fields):
+        domain.confirm_local_leave()
+    return cleanup.recover(ctx)
+
+
+def recover_membership(ctx):
+    """Prefer known snapshots and use conservative cleanup only when none qualify."""
+    try:
+        if legacy.recover(ctx):
+            return True
+    except legacy.NoUsableBackup:
+        if conservative_recovery(ctx):
+            return True
+        raise
+    if not transaction.generations(ctx):
+        phase = status(ctx)["state"]
+        if phase != "recorded":
+            return conservative_recovery(ctx)
+        try:
+            legacy.original(ctx)
+        except legacy.NoUsableBackup:
+            if conservative_recovery(ctx):
+                return True
+            raise
+    return False
+
+
+def prepare_membership(ctx, action, offline):
+    """Handle Bash membership and recovery before invoking native operations."""
+    if transaction.generations(ctx):
+        return True
+    if status(ctx)["state"] in ("interrupted", "invalid"):
+        if recover_membership(ctx) and action == "leave" and status(ctx)["state"] == "no_record":
+            return False
+    try:
+        if legacy.adopt(ctx):
+            return True
+    except legacy.NoUsableBackup:
+        if action != "renew-certificate" and conservative_recovery(
+            ctx, leave=action == "leave", offline=offline
+        ):
+            return action != "leave"
+        raise
+    if action != "renew-certificate" and status(ctx)["state"] == "no_record":
+        if conservative_recovery(ctx, leave=action == "leave", offline=offline):
+            return action != "leave"
+    return True
+
+
 def change(ctx, args, action, lang):
     if action == "recover":
+        pending = native_recovery_pending(ctx)
         transaction.recover(ctx)
-        legacy.recover(ctx)
+        if not pending and not recover_membership(ctx):
+            ctx.log("Нет незавершённых операций для восстановления.")
         return 0
-    if (transaction.folder(ctx) / "pending").exists() or (
-        transaction.folder(ctx) / "leaving"
-    ).exists():
+    if native_recovery_pending(ctx):
         raise RuntimeError("Run mdjoin recover first")
     if action == "install":
         Packages(ctx).install(args.edition)
@@ -143,7 +213,8 @@ def change(ctx, args, action, lang):
             ctx.run(["reboot"])
         return 0
     if action in ("join", "rejoin", "leave", "renew-certificate"):
-        legacy.adopt(ctx)
+        if not prepare_membership(ctx, action, args.offline):
+            return 0
     if action in ("join", "rejoin"):
         domain.connect(ctx, action, args.server)
     elif action == "renew-certificate":

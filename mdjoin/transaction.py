@@ -12,6 +12,7 @@ SOCKETS = tuple(
     "sssd-" + name + ".socket" for name in ("nss", "pam", "pam-priv", "ssh", "sudo")
 )
 UNITS = SOCKETS + ("sssd.service", "salt-minion.service", "oddjobd.service")
+SSH_CONFIG = "etc/ssh/sshd_config.d/ssh_md.conf"
 
 
 def track_sssd_cache(ctx, domain):
@@ -31,11 +32,38 @@ def track_sssd_cache(ctx, domain):
 def disable_sockets(ctx):
     services = json.loads((ctx.backup_dir / "services.json").read_text())
     for unit in SOCKETS:
-        if unit in services and services[unit][0] != "masked":
-            ctx.run(["systemctl", "stop", unit])
-            if services[unit][0] == "enabled":
-                ctx.run(["systemctl", "disable", unit])
-            ctx.run(["systemctl", "mask", unit])
+        if unit not in services or services[unit][0] in ("masked", "masked-runtime"):
+            continue
+        enabled = services[unit][0]
+        ctx.run(["systemctl", "stop", unit])
+        if enabled == "enabled":
+            ctx.run(["systemctl", "disable", unit])
+        elif enabled == "enabled-runtime":
+            ctx.run(["systemctl", "disable", "--runtime", unit])
+        ctx.run(["systemctl", "mask", unit])
+
+
+def _reload_active_ssh(ctx):
+    for unit in ("sshd.service", "ssh.service"):
+        result = ctx.run(["systemctl", "is-active", "--quiet", unit], check=False)
+        if result.returncode:
+            continue
+        ctx.run(["sshd", "-t"])
+        ctx.run(["systemctl", "reload", unit])
+        return
+
+
+def _restore_enablement(ctx, unit, enabled):
+    if unit in SOCKETS and enabled != "masked":
+        ctx.run(["systemctl", "unmask", unit])
+        if enabled == "masked-runtime":
+            ctx.run(["systemctl", "mask", "--runtime", unit])
+    if enabled == "enabled-runtime":
+        ctx.run(["systemctl", "disable", unit])
+        ctx.run(["systemctl", "enable", "--runtime", unit])
+    elif enabled in ("enabled", "disabled"):
+        command = "enable" if enabled == "enabled" else "disable"
+        ctx.run(["systemctl", command, unit])
 
 
 def atomic(path, text):
@@ -117,14 +145,19 @@ def restore(ctx, directory, resume=True):
         for p in ctx._files
         if p.name.startswith("multidirectory-") and p.suffix == ".crt"
     ]
+    restore_ssh = (ctx.root / SSH_CONFIG) in ctx._files
+    dns = DNS(ctx)
+    dns_data = dns.before_restore()
     ctx.restore()
+    if restore_ssh:
+        _reload_active_ssh(ctx)
     from .pam import verify_restored
 
     verify_restored(ctx)
     if (directory / "syslog-ng").exists():
         ctx.run(["syslog-ng", "--syntax-only"])
         ctx.run(["systemctl", "reload", "syslog-ng"])
-    DNS(ctx).restore()
+    dns.restore(dns_data)
     if trust:
         ctx.run(
             ["update-ca-certificates"]
@@ -135,12 +168,7 @@ def restore(ctx, directory, resume=True):
     if not resume:
         return
     for unit, (enabled, active) in services.items():
-        if unit in SOCKETS and enabled != "masked":
-            ctx.run(["systemctl", "unmask", unit])
-        if enabled in ("enabled", "disabled"):
-            ctx.run(
-                ["systemctl", "enable" if enabled == "enabled" else "disable", unit]
-            )
+        _restore_enablement(ctx, unit, enabled)
         if active == "active":
             ctx.run(["systemctl", "start", unit])
         elif active == "inactive":
@@ -163,7 +191,8 @@ def recover(ctx):
 
 
 @contextmanager
-def transaction(ctx):
+def transaction(ctx, *, retain=True):
+    """Keep rollback data on disk, optionally publishing a membership generation."""
     base = folder(ctx)
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (
@@ -183,7 +212,8 @@ def transaction(ctx):
     atomic(base / "pending", directory.name)
     try:
         yield
-        atomic(base / "index.json", json.dumps(entries + [directory.name]))
+        if retain:
+            atomic(base / "index.json", json.dumps(entries + [directory.name]))
     except BaseException:
         ctx.phase("rollback")
         ctx.log("Restoring local state. Remote changes may remain.")

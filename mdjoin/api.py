@@ -194,6 +194,10 @@ class Client:
     def _json(self, *args, **kwargs):
         return json.loads(self._request(*args, **kwargs)[2])
 
+    def probe_leave(self):
+        """Check the auth endpoint before requesting administrator credentials."""
+        self._request("/auth/", timeout=10, allowed=(401, 403, 405, 422))
+
     def login(self, username, password):
         self._cookie = ""
         _, headers, _ = self._request(

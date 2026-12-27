@@ -451,11 +451,12 @@ WantedBy=multi-user.target
         self.ctx.run(["systemctl", "daemon-reload"])
         self.ctx.run(["systemctl", "--quiet", "enable", unit])
 
-    def restore(self):
-        """Restore runtime settings after the transaction restored the files."""
+    def before_restore(self):
+        """Stop managed ALT DNS units while their files still describe them."""
         if self.ctx.dry_run or not self.ctx.backup_dir or not self._snapshot.exists():
-            return
+            return {}
         data = json.loads(_read(self._snapshot))
+        unit_dir = self.root / "etc/systemd/system"
         for key in data:
             if key.startswith("unit:"):
                 unit = key[5:]
@@ -464,22 +465,30 @@ WantedBy=multi-user.target
                     == "active"
                 ):
                     self.ctx.run(["systemctl", "stop", unit])
-                # The file transaction can have removed the unit already.
+                unit_file = unit_dir / unit
+                link = unit_dir / "multi-user.target.wants" / unit
+                if not any(path.exists() or path.is_symlink() for path in (unit_file, link)):
+                    # The prior attempt may have restored an absent unit file.
+                    continue
                 result = self.ctx.run(
                     ["systemctl", "--quiet", "disable", unit], check=False
                 )
                 if result.returncode:
-                    link = (
-                        self.root / "etc/systemd/system/multi-user.target.wants" / unit
-                    )
                     if link.is_symlink() or data[key][0] != "not-found":
                         raise RuntimeError(f"Не удалось отключить {unit}")
+        for key in data:
+            if key.startswith("source:"):
+                self.ctx.run(["resolvconf", "-f", "-d", key[7:]])
+        return data
+
+    def restore(self, data=None):
+        """Restore runtime settings after the transaction restored the files."""
+        if data is None:
+            data = self.before_restore()
         for key, old in data.items():
             if key.startswith("source:"):
                 source = key[7:]
-                if old is None:
-                    self.ctx.run(["resolvconf", "-f", "-d", source])
-                else:
+                if old is not None:
                     self.ctx.run(["resolvconf", "-x", "-a", source], input=old)
                 if self._runtime_source(source) != old:
                     raise RuntimeError(f"Не удалось восстановить {source}")
@@ -500,6 +509,8 @@ WantedBy=multi-user.target
         if "networkd" in data:
             self.ctx.run(["networkctl", "reload"])
             self.ctx.run(["networkctl", "reconfigure", data["networkd"]])
+        elif data.get("networkd_reload"):
+            self.ctx.run(["networkctl", "reload"])
         if "netplan" in data:
             self.ctx.run(["netplan", "apply"])
         if "resolved" in data:

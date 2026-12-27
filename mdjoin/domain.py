@@ -1,11 +1,13 @@
 """Native lifecycle for new installations. Do not mix backup formats."""
 
+import errno
 import shutil
+import socket
 from datetime import datetime, timezone
 from getpass import getpass
 
 from . import config, pam, salt
-from .api import Client
+from .api import ApiError, Client
 from .dns import DNS, valid_hostname
 from .packages import Packages, select_edition
 from .state import parse, status
@@ -244,30 +246,54 @@ def connect(ctx, action, server):
     ctx.log("Joined " + domain)
 
 
+def confirm_local_leave():
+    if input("Только локальный выход без изменения сервера. Введите LEAVE: ") != "LEAVE":
+        raise RuntimeError("Cancelled")
+
+
+def leave_remote(ctx, fields):
+    """Disable the computer and remove its key when the controller is reachable."""
+    try:
+        client = Client(ctx, fields.get("API_HOST") or fields["DOMAIN"])
+        client.install_certificate(probe=True)
+        client.probe_leave()
+    except (ConnectionError, TimeoutError, socket.gaierror, ApiError) as error:
+        ctx.log(f"Контроллер недоступен для выхода из домена: {error}")
+        return False
+    except OSError as error:
+        if error.errno not in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN):
+            raise
+        ctx.log(f"Сеть контроллера недоступна: {error}")
+        return False
+
+    authenticate(client)
+    if client.domain() != fields["DOMAIN"]:
+        raise RuntimeError("Domain mismatch")
+    minion = fields.get("SALT_MINION_ID")
+    unit = "salt-minion.service"
+    was_active = minion and not ctx.run(
+        ["systemctl", "is-active", "--quiet", unit], check=False
+    ).returncode
+    try:
+        if minion:
+            ctx.run(["systemctl", "stop", unit])
+            client.salt_delete(minion)
+        client.set_enabled(
+            fields["HOSTNAME"], fields["DOMAIN"], False, fields.get("COMPUTER_DN")
+        )
+    except BaseException:
+        if was_active:
+            result = ctx.run(["systemctl", "start", unit], check=False)
+            if result.returncode:
+                ctx.log("Salt could not be restarted after Leave failed")
+        raise
+    return True
+
+
 def leave(ctx, offline=False):
     fields = saved(ctx)
-    if offline:
-        if (
-            input("Только локальный выход без изменения сервера. Введите LEAVE: ")
-            != "LEAVE"
-        ):
-            raise RuntimeError("Cancelled")
-    else:
-        client = Client(ctx, fields["API_HOST"])
-        client.install_certificate(probe=True)
-        authenticate(client)
-        if client.domain() != fields["DOMAIN"]:
-            raise RuntimeError("Domain mismatch")
-        if fields.get("SALT_MINION_ID"):
-            ctx.run(["systemctl", "stop", "salt-minion.service"])
-            try:
-                client.salt_delete(fields["SALT_MINION_ID"])
-            except BaseException:
-                ctx.run(["systemctl", "start", "salt-minion.service"], check=False)
-                raise
-        client.set_enabled(
-            fields["HOSTNAME"], fields["DOMAIN"], False, fields["COMPUTER_DN"]
-        )
+    if offline or not leave_remote(ctx, fields):
+        confirm_local_leave()
     unwind(ctx)
 
 

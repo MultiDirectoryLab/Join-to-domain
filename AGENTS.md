@@ -8,7 +8,6 @@ Join-to-domain подключает Linux-клиенты к MultiDirectory. Пр
 - `mdjoin/__main__.py` содержит CLI и меню, `domain.py` управляет доменными операциями, `api.py` работает с HTTPS и TLS.
 - `dns.py`, `config.py`, `pam.py`, `salt.py` и `packages.py` отвечают за DNS, системные конфигурации, PAM/NSS, Salt и пакеты. Шаблоны и ресурсы лежат в `linux/.join-to-domain/files/`. Перед изменением общего ресурса проверь, какие версии его используют.
 - `state.py`, `transaction.py`, `runtime.py` и `legacy.py` отвечают за состояние, снимки, откат системных изменений и импорт Bash-бэкапов.
-- `packaging/build.py` собирает DEB и RPM. Команды и режимы описаны в [PYTHON.md](PYTHON.md), исходный Bash-клиент — в [README.md](README.md).
 
 ## Совместимость и системные изменения
 
@@ -20,6 +19,8 @@ Join-to-domain подключает Linux-клиенты к MultiDirectory. Пр
 
 ## Проверки
 
+Клиент запускается из исходников через `linux/join-to-domain.sh`. DEB и RPM в каталоге ресурсов используются для установки зависимостей Salt.
+
 Выполняй команды из корня репозитория в WSL Ubuntu. Проверки подбирай по области изменения.
 
 | Изменение | Проверка |
@@ -27,7 +28,6 @@ Join-to-domain подключает Linux-клиенты к MultiDirectory. Пр
 | Python | `python3 -m unittest discover -s tests -v` |
 | Bash или общий ресурс | `bash -n` для изменённых скриптов, ShellCheck с `--severity=error` и нужные сценарии из `.github/tests/` |
 | Лаунчер | `./linux/join-to-domain.sh --help`, `./linux/join-to-domain.sh --bash --help` и подходящий `--dry-run` |
-| Пакетирование | `python3 packaging/build.py deb` или `python3 packaging/build.py rpm` и проверка состава пакета |
 | Дистрибутивы | [Контейнерная матрица](containers/README.md) для регрессий, [виртуальные машины](containers/VM.md) для реального доменного цикла |
 
 Запускай операции, меняющие DNS, PAM, SSSD, службы или учётные записи, только на выделенном тестовом стенде. В [таблице проверок](containers/RESULTS.md) отличай контейнерные тесты от подтверждённого Join, Rejoin и Leave с контроллером. Конфигурация CI находится в `.github/workflows/ci.yml`.

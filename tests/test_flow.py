@@ -160,3 +160,40 @@ class Lifecycle(unittest.TestCase):
             path.write_text("[sssd]\ndomains = example.org\n[domain/example.org]\n")
             run.side_effect = responses
             self.assertFalse(domain.is_alt_sssd_default(self.ctx, path, packages.return_value))
+
+    def test_leave_offers_local_cleanup_when_api_is_unreachable(self):
+        fields = {"API_HOST": "example.org", "DOMAIN": "example.org"}
+        with patch("mdjoin.domain.saved", return_value=fields), patch(
+            "mdjoin.domain.Client", side_effect=ConnectionRefusedError()
+        ), patch("mdjoin.domain.unwind") as unwind, patch(
+            "mdjoin.domain.authenticate"
+        ) as authenticate:
+            with patch("builtins.input", return_value="no"):
+                with self.assertRaisesRegex(RuntimeError, "Cancelled"):
+                    domain.leave(self.ctx)
+            unwind.assert_not_called()
+            with patch("builtins.input", return_value="LEAVE"):
+                domain.leave(self.ctx)
+            unwind.assert_called_once_with(self.ctx)
+            authenticate.assert_not_called()
+
+    def test_leave_restarts_active_salt_when_computer_disable_fails(self):
+        fields = {
+            "API_HOST": "example.org",
+            "DOMAIN": "example.org",
+            "HOSTNAME": "node",
+            "COMPUTER_DN": "cn=node,dc=example,dc=org",
+            "SALT_MINION_ID": "node",
+        }
+        with patch("mdjoin.domain.saved", return_value=fields), patch(
+            "mdjoin.domain.Client"
+        ) as api, patch("mdjoin.domain.authenticate"), patch(
+            "mdjoin.domain.unwind"
+        ) as unwind, patch.object(self.ctx, "run", wraps=self.ctx.run) as run:
+            client = api.return_value
+            client.domain.return_value = "example.org"
+            client.set_enabled.side_effect = RuntimeError("LDAP update failed")
+            with self.assertRaisesRegex(RuntimeError, "LDAP update failed"):
+                domain.leave(self.ctx)
+            run.assert_any_call(["systemctl", "start", "salt-minion.service"], check=False)
+            unwind.assert_not_called()

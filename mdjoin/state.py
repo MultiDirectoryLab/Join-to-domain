@@ -44,12 +44,17 @@ def parse(text):
 def status(ctx):
     state = ctx.root / "etc/MultiDirectory/state"
     source = state / "join.env"
-    fields = parse(source.read_text()) if source.exists() else {}
     pending = any(
         (state / item).exists()
         for item in ("transaction.env", "active-backup", "rollback-in-progress")
     )
     native = state.parent / "python"
+    try:
+        fields = parse(source.read_text()) if source.exists() else {}
+    except ValueError:
+        # A damaged record is not proof of an unjoined host, and must not hide
+        # an operation marker whose backup can still be recovered.
+        fields = {}
     if pending or (native / "pending").exists() or (native / "leaving").exists():
         phase = "interrupted"
     elif source.exists():
