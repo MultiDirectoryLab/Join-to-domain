@@ -22,13 +22,16 @@ log_md_certificate_diagnostics() {
 }
 
 validate_md_server_certificate() {
-  local certificate="$1" not_before not_after now
+  local certificate="$1" not_before not_after now identity
 
+  # OpenSSL 3.0 can return success for an identity mismatch.
   if valid_ipv4_address "${API_HOST}"; then
-    openssl x509 -in "$certificate" -noout -checkip "${API_HOST}" >/dev/null 2>&1 \
+    identity=$(LC_ALL=C openssl x509 -in "$certificate" -noout -checkip "${API_HOST}" 2>/dev/null) &&
+      [[ "$identity" == "IP ${API_HOST} does match certificate" ]] \
       || die "$(ui_text "MULTIDIRECTORY certificate is not valid for IP ${API_HOST}. Use a matching FQDN or reissue the server certificate with this IP SAN" "Сертификат MULTIDIRECTORY не подходит для IP ${API_HOST}. Используйте корректный FQDN или перевыпустите сертификат сервера с этим IP SAN")"
   else
-    openssl x509 -in "$certificate" -noout -checkhost "${API_HOST}" >/dev/null 2>&1 \
+    identity=$(LC_ALL=C openssl x509 -in "$certificate" -noout -checkhost "${API_HOST}" 2>/dev/null) &&
+      [[ "$identity" == "Hostname ${API_HOST} does match certificate" ]] \
       || die "$(ui_text "MULTIDIRECTORY certificate is not valid for DNS name ${API_HOST}; check the server certificate SAN" "Сертификат MULTIDIRECTORY не подходит для DNS-имени ${API_HOST}; проверьте SAN сертификата сервера")"
   fi
 
